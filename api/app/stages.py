@@ -280,13 +280,12 @@ class ClaudeGenerator:
         self.client = anthropic.Anthropic()
 
     def generate(self, content: list[dict], hits: list[Hit], cfg: RunConfig) -> Answer:
-        attrs = {"llm.provider": "anthropic", "llm.system": "anthropic", "llm.model_name": cfg.model,
-                 "llm.invocation_parameters": {"effort": cfg.effort, "max_tokens": 16000, "citations": cfg.citations},
-                 "llm.input_messages.0.message.role": "system",
-                 "llm.input_messages.0.message.content": SYSTEM_PROMPT,
-                 "llm.input_messages.1.message.role": "user",
-                 "llm.input_messages.1.message.content": content[-1]["text"]}
-        with stage_span("generate", "LLM", content[-1]["text"], **attrs) as span:
+        # The Anthropic SDK records its own LLM span (anthropic.messages.create) with tokens,
+        # model and messages; Phoenix prices that one. This stage span carries our own numbers
+        # under lab.* only, so the call is counted once in Phoenix's totals.
+        attrs = {"lab.model": cfg.model,
+                 "lab.params": {"effort": cfg.effort, "max_tokens": 16000, "citations": cfg.citations}}
+        with stage_span("generate", "CHAIN", content[-1]["text"], **attrs) as span:
             resp = self.client.beta.messages.create(
                 model=cfg.model,
                 max_tokens=16000,
@@ -326,12 +325,9 @@ class ClaudeGenerator:
             pin, pout = PRICES.get(resp.model, PRICES.get(cfg.model, (0, 0)))
             usage = {"input_tokens": inp, "output_tokens": out,
                      "cost_usd": round(inp * pin / 1e6 + out * pout / 1e6, 6)}
-            span.set_attribute("llm.model_name", resp.model)
-            span.set_attribute("llm.token_count.prompt", inp)
-            span.set_attribute("llm.token_count.completion", out)
-            span.set_attribute("llm.token_count.total", inp + out)
-            span.set_attribute("llm.output_messages.0.message.role", "assistant")
-            span.set_attribute("llm.output_messages.0.message.content", text)
+            span.set_attribute("lab.model", resp.model)
+            span.set_attribute("lab.tokens.input", inp)
+            span.set_attribute("lab.tokens.output", out)
             span.set_attribute("lab.cost_usd", usage["cost_usd"])
             span.set_attribute("lab.citations", len(cites))
             set_output(span, text)
