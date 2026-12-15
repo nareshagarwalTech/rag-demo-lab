@@ -5,21 +5,26 @@ the call returns a job id at once, and GET /jobs/{id} reports progress and the r
 from __future__ import annotations
 
 import json
+import queue
 import re
+import threading
+from pathlib import Path
 
 import anthropic
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from . import golden, jobs
+import yaml
+
+from . import access, golden, jobs
 from . import tracing  # noqa: F401  (registers the Phoenix tracer provider at startup)
 from .config import DEFAULT_CONFIG, PRICES, SETTINGS, RunConfig
 from .evaluation import answer_eval, retrieval_eval
 from .pipeline import IndexNotReady, ask, ensure_index, index_status, setup
-from .stages import MarkdownParser, make_chunker
+from .stages import CHUNKERS, MarkdownParser, check_config, make_chunker, stage_schemas
 from .store import connect, upsert_document
 
 app = FastAPI(title="RAG demo lab", version="0.3.0")
@@ -41,15 +46,17 @@ class ConfigIn(BaseModel):
     top_k: int | None = None
     model: str | None = None
     effort: str | None = None
+    retriever: str | None = None
+    citations: str | None = None
 
     def to_config(self) -> RunConfig:
+        """Checked against the settings each stage declares (see GET /stages)."""
         cfg = DEFAULT_CONFIG.with_overrides(**self.model_dump(include=set(ConfigIn.model_fields)))
-        if cfg.chunk_chars < 100 or cfg.chunk_overlap < 0 or cfg.chunk_overlap >= cfg.chunk_chars:
-            raise HTTPException(400, "chunk size must be at least 100 and overlap smaller than the size")
-        if not 1 <= cfg.top_k <= 50:
-            raise HTTPException(400, "top_k must be between 1 and 50")
-        if cfg.model not in PRICES:
-            raise HTTPException(400, f"unknown model {cfg.model}")
+        problems = check_config(cfg, _dynamic_choices(embed=False))
+        if cfg.chunk_overlap >= cfg.chunk_chars:
+            problems.append("overlap must be smaller than the chunk size")
+        if problems:
+            raise HTTPException(400, "; ".join(problems))
         try:
             make_chunker(cfg)
         except ValueError as e:
@@ -68,6 +75,7 @@ class AskRequest(BaseModel):
     docs: list[str] | None = None  # limit retrieval to these document slugs
     golden_id: str | None = None
     golden_set_id: int | None = None  # default: the built-in handbook set
+    persona: str | None = None  # who is asking (data/access/personas.yml); default: an employee
     score: bool = True  # quality scorecard: one extra Claude call (the grader)
     judge_model: str | None = None
     # legacy flat fields, kept for scripts/ask.sh
@@ -86,6 +94,15 @@ def _ollama_embed_models() -> list[str]:
         return [DEFAULT_CONFIG.embed_model]
 
 
+def _dynamic_choices(embed: bool = True) -> dict:
+    """The option lists that come from outside the code: Claude models (priced in config.py)
+    and the embedding models Ollama has pulled."""
+    return {"claude_models": [{"value": m, "label": f"{m} · ${p[0]}/${p[1]} per M tokens"}
+                              for m, p in PRICES.items()],
+            "embed_models": [{"value": m, "label": m} for m in
+                             (_ollama_embed_models() if embed else [DEFAULT_CONFIG.embed_model])]}
+
+
 @app.get("/health")
 def health():
     conn = connect()
@@ -97,7 +114,7 @@ def health():
 def options():
     return {
         "defaults": DEFAULT_CONFIG.as_dict(),
-        "chunkers": [{"id": "heading", "label": "Heading-aware"}, {"id": "fixed", "label": "Fixed size"}],
+        "chunkers": [{"id": v, "label": lab} for v, lab in CHUNKERS],
         "embed_models": _ollama_embed_models(),
         "models": [{"id": m, "input_per_mtok": p[0], "output_per_mtok": p[1]} for m, p in PRICES.items()],
         "efforts": ["low", "medium", "high"],
@@ -111,10 +128,11 @@ def options():
 @app.get("/documents")
 def list_documents():
     conn = connect()
-    rows = conn.execute("""SELECT slug, title, url, source, kind, length(content), meta, created_at
+    rows = conn.execute("""SELECT slug, title, url, source, kind, length(content), meta, created_at,
+                                  tenant, access_groups
                            FROM documents ORDER BY source DESC, slug""").fetchall()
     return [{"slug": r[0], "title": r[1], "url": r[2], "source": r[3], "kind": r[4], "chars": r[5],
-             "meta": r[6], "created_at": r[7]} for r in rows]
+             "meta": r[6], "created_at": r[7], "tenant": r[8], "access_groups": list(r[9] or [])} for r in rows]
 
 
 @app.get("/documents/{slug}")
@@ -239,15 +257,107 @@ def _claude_errors(fn):
         raise HTTPException(502, str(e))
 
 
-@app.post("/ask")
-def ask_route(req: AskRequest):
+def _persona(pid: str | None) -> access.Persona:
+    try:
+        return access.get_persona(pid)
+    except access.UnknownPersona as e:
+        raise HTTPException(400, str(e))
+
+
+def _ask_args(req: AskRequest):
     cfg_in = req.config or ConfigIn(top_k=req.top_k, model=req.model, effort=req.effort)
     cfg = cfg_in.to_config()
     if req.judge_model and req.judge_model not in PRICES:
         raise HTTPException(400, f"unknown judge model {req.judge_model}")
+    return cfg, _persona(req.persona)
+
+
+@app.post("/ask")
+def ask_route(req: AskRequest):
+    cfg, persona = _ask_args(req)
     return _claude_errors(lambda: ask(req.question, cfg, req.docs or None, req.golden_id,
                                       golden_set_id=req.golden_set_id, score=req.score,
-                                      judge_model=req.judge_model))
+                                      judge_model=req.judge_model, persona=persona))
+
+
+@app.post("/ask/stream")
+def ask_stream(req: AskRequest):
+    """The same run as POST /ask, as server-sent events: one `stage` event as each stage starts
+    and ends (for the live pipeline strip), then one `result` (or `error`) event."""
+    cfg, persona = _ask_args(req)
+    events: queue.Queue = queue.Queue()
+
+    def emit(stage: str, status: str, **info):
+        events.put({"type": "stage", "stage": stage, "status": status, **info})
+
+    def work():
+        try:
+            res = _claude_errors(lambda: ask(req.question, cfg, req.docs or None, req.golden_id,
+                                             golden_set_id=req.golden_set_id, score=req.score,
+                                             judge_model=req.judge_model, persona=persona, on_event=emit))
+            events.put({"type": "result", "result": res})
+        except HTTPException as e:
+            events.put({"type": "error", "error": e.detail})
+        except Exception as e:  # noqa: BLE001  the stream reports any failure instead of dropping
+            events.put({"type": "error", "error": f"{type(e).__name__}: {e}"})
+        finally:
+            events.put(None)
+
+    threading.Thread(target=work, daemon=True).start()
+
+    def stream():
+        yield f"data: {json.dumps({'type': 'persona', 'persona': persona.as_dict()})}\n\n"
+        while (item := events.get()) is not None:
+            yield f"data: {json.dumps(item, default=str)}\n\n"
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# ---------------------------------------------------------------- control room
+
+@app.get("/stages")
+def stages():
+    """Every pipeline stage with the settings it declares; the options drawer is built from this."""
+    return {"stages": stage_schemas(_dynamic_choices()), "defaults": DEFAULT_CONFIG.as_dict()}
+
+
+@app.get("/personas")
+def list_personas():
+    return {"default": access.default_persona_id(),
+            "personas": [p.as_dict() for p in access.personas().values()]}
+
+
+@app.get("/access/labels")
+def access_labels():
+    """Every document's access label: tenant, groups and the rule that set them."""
+    return access.labels_summary(connect())
+
+
+@app.get("/audit")
+def audit_log(limit: int = 30):
+    return access.recent_audit(connect(), min(max(limit, 1), 200))
+
+
+CONCEPTS_DIR = Path(SETTINGS.corpus_dir).parent / "concepts"
+
+
+@app.get("/concepts")
+def concepts():
+    """The concept catalog: all 75 concepts by stage, with a live card where one is built."""
+    catalog = json.loads((CONCEPTS_DIR / "catalog.json").read_text(encoding="utf-8"))
+    cards = yaml.safe_load((CONCEPTS_DIR / "cards.yml").read_text(encoding="utf-8")) or {}
+    known = set(access.personas())
+    for st in catalog["stages"]:
+        for c in st["concepts"]:
+            card = (cards.get("cards") or {}).get(c["id"])
+            if card:
+                bad = [x for x in card.get("personas", []) if x not in known]
+                if bad:
+                    raise HTTPException(500, f"card {c['id']} names unknown personas {bad}")
+            c["card"] = card
+    return {**catalog, "free_run": cards.get("free_run"),
+            "live": sum(1 for st in catalog["stages"] for c in st["concepts"] if c["card"])}
 
 
 @app.post("/ingest")

@@ -256,3 +256,68 @@ details > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .lvl-warn { color: var(--warn); font-weight: 600; }
 .lvl-bad { color: var(--bad); font-weight: 600; }
 .qtable td.mono { white-space: nowrap; }
+
+/* ---------------------------------------------------------------- control room */
+.shell.full .main { padding: 0; overflow: hidden; }
+.cr-host { height: 100%; }
+.cr-host[hidden] { display: none; }
+.cr {
+  display: grid; height: 100%;
+  grid-template-columns: 270px minmax(0, 1fr) 290px; grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas: "bar bar bar" "cat center drawer";
+}
+.cr-bar {
+  grid-area: bar; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--panel-2);
+}
+.persona-pick { gap: 8px; flex-wrap: wrap; }
+.chip { border: 1px solid var(--border); background: var(--panel); color: var(--muted); border-radius: 99px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+.chip.on { background: var(--a-soft); color: var(--a); border-color: var(--a); font-weight: 600; }
+.pill.group { background: var(--d-soft); color: var(--d); }
+
+.cr-catalog { grid-area: cat; overflow-y: auto; padding: 12px; gap: 6px; border-right: 1px solid var(--border); background: var(--panel); }
+.stage-head { display: flex; gap: 6px; align-items: center; border: 0; background: none; color: var(--text); font-weight: 650; font-size: 12.5px; padding: 6px 2px 2px; cursor: pointer; text-align: left; }
+.concept { display: flex; gap: 6px; align-items: center; border: 0; background: none; color: var(--muted); font-size: 12.5px; padding: 4px 8px; border-radius: 7px; cursor: pointer; text-align: left; min-width: 0; }
+.concept:hover { background: var(--panel-2); }
+.concept.live { color: var(--text); }
+.concept.active { background: var(--a-soft); color: var(--a); font-weight: 600; }
+.concept.free { border: 1px dashed var(--border); }
+.role-dot { color: var(--d); font-size: 9px; }
+
+.cr-center { grid-area: center; overflow-y: auto; padding: 14px 18px 40px; gap: 12px; min-width: 0; }
+.concept-card { border-left: 3px solid var(--a); }
+.question { font-size: 15px; padding: 9px 12px; }
+.run-cols { display: grid; gap: 12px; align-items: start; }
+.run-col { cursor: default; }
+.run-col.selected { outline: 2px solid var(--a); }
+.answer-box { font-size: 14px; }
+.answer-box.refused { color: var(--muted); }
+.answer-box.blocked { color: var(--bad); }
+.cite-row { line-height: 1.5; }
+
+.pipe { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 5px; }
+.pipe-stage { background: var(--panel-2); border-radius: 8px; padding: 6px 8px; min-width: 0; border: 1px solid transparent; transition: background 0.2s, border-color 0.2s; }
+.pipe-stage .name { font-size: 12px; font-weight: 650; }
+.pipe-stage .sub { font-size: 10.5px; color: var(--muted); min-height: 13px; }
+.pipe-stage.focus { border-color: var(--d); }
+.pipe-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+.pipe-stage.running { background: var(--a-soft); }
+.pipe-stage.running .pipe-dot { background: var(--a); animation: pulse 0.9s ease-in-out infinite; }
+.pipe-stage.done .pipe-dot { background: var(--good); }
+.pipe-stage.blocked { background: var(--bad-soft); }
+.pipe-stage.blocked .pipe-dot { background: var(--bad); }
+.pipe-stage.skipped { opacity: 0.5; }
+.pipe-stage.skipped .pipe-dot { background: transparent; border: 1px solid var(--faint); }
+@keyframes pulse { 50% { opacity: 0.3; } }
+
+.cr-drawer { grid-area: drawer; overflow-y: auto; padding: 12px; gap: 10px; border-left: 1px solid var(--border); background: var(--panel); }
+.drawer-stage { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 10px; background: var(--panel-2); }
+.drawer-stage.focus { outline: 1px solid var(--d); }
+
+.cr-inspector { min-width: 0; }
+.inspector-tabs { padding: 6px 10px 0; border-bottom: 1px solid var(--border); flex-wrap: wrap; gap: 4px; }
+.access-row { padding: 4px 6px; border-radius: 6px; }
+.access-row.hidden { background: var(--bad-soft); }
+.access-row.hidden .row { opacity: 0.6; }
+.why-hidden { color: var(--bad); padding: 2px 0 0 26px; }
+.hidden-doc { gap: 10px; padding: 3px 0; border-bottom: 1px solid var(--border); }

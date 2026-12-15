@@ -45,10 +45,12 @@ export type Doc = {
   slug: string;
   title: string;
   url: string;
-  source: "handbook" | "upload";
+  source: "handbook" | "upload" | "acme";
   kind: "md" | "pdf";
   chars: number;
   meta: { pages?: number; tables?: number; pictures?: number; seconds?: number; filename?: string };
+  tenant?: string | null;
+  access_groups?: string[];
 };
 
 export type DocChunks = Doc & {
@@ -267,3 +269,138 @@ export type Experiment = {
 };
 
 export type ExperimentSummary = Omit<Experiment, "configs"> & { configs: NamedConfig[] };
+
+// ---------------------------------------------------------------- control room
+
+export type Persona = {
+  id: string;
+  name: string;
+  groups: string[];
+  tenant: string | null;
+  shows: string;
+  has_identity: boolean;
+};
+
+export type OptionChoice = { value: string; label: string };
+
+/** One setting a pipeline stage declares (GET /stages). The options drawer renders these. */
+export type OptionSchema = {
+  key: string;
+  label: string;
+  help: string;
+  type: "choice" | "int";
+  choices?: OptionChoice[];
+  choices_from?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  rebuilds_index?: boolean;
+  phase?: string;
+};
+
+export type StageSchema = {
+  stage: string;
+  title: string;
+  runs_in: "ingest" | "query";
+  about: string;
+  class: string | null;
+  options: OptionSchema[];
+};
+
+export type RunSettings = Record<string, string | number>;
+
+export type Card = {
+  phase_built: number;
+  question: string;
+  personas: string[];
+  options: RunSettings;
+  focus?: string[];
+  inspector?: InspectorTab;
+  watch: string;
+  explain: string;
+};
+
+export type Concept = {
+  id: string;
+  name: string;
+  role: boolean;
+  demo: string;
+  options: string;
+  watch: string;
+  phase: number;
+  card: Card | null;
+};
+
+export type ConceptCatalog = {
+  source: string;
+  stages: { stage: number; name: string; concepts: Concept[] }[];
+  free_run: { question: string; personas: string[]; options: RunSettings };
+  live: number;
+};
+
+export type InspectorTab = "access" | "retrieved" | "audit" | "trace";
+
+export type StageStatus = "idle" | "running" | "done" | "blocked" | "skipped" | "error";
+
+export type StageEvent = {
+  type: "stage";
+  stage: string;
+  status: "start" | "end" | "blocked";
+  ms?: number;
+  detail?: string;
+};
+
+export type StreamEvent =
+  | StageEvent
+  | { type: "persona"; persona: Persona }
+  | { type: "result"; result: ControlResult }
+  | { type: "error"; error: string };
+
+export type AccessRow = {
+  rank: number;
+  chunk_id: number;
+  doc: string;
+  title: string;
+  heading: string;
+  text: string;
+  score: number;
+  visible: boolean;
+  used: boolean;
+  why_hidden: string | null;
+};
+
+export type AuditEntry = {
+  id: number;
+  at: string;
+  persona: string;
+  groups: string[];
+  tenant: string | null;
+  question: string;
+  decision: "answered" | "no_passages" | "blocked";
+  index_key?: string | null;
+  chunks_used: number[];
+  chunks_filtered: number[];
+  trace_id: string | null;
+};
+
+export type AccessReport = {
+  persona: Persona;
+  blocked?: boolean;
+  enforcement: string;
+  chunks_in_index?: number;
+  chunks_allowed?: number;
+  chunks_hidden?: number;
+  hidden_documents?: { doc: string; title: string; tenant: string | null; groups: string[]; rule: string | null; chunks: number; why: string }[];
+  unfiltered_top_k?: AccessRow[];
+  filtered_out_of_top_k?: number[];
+  audit: AuditEntry;
+};
+
+/** /ask and /ask/stream results carry who asked and what they could see. */
+export type ControlResult = Omit<AskResult, "model" | "timings"> & {
+  model: string | null;
+  timings: Partial<AskResult["timings"]> & { access_ms?: number };
+  blocked: boolean;
+  persona: Persona;
+  access: AccessReport;
+};

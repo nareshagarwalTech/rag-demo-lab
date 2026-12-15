@@ -1,0 +1,76 @@
+# Demo cards: the concepts that run live in the control room today. Every other concept in
+# catalog.json is listed in the catalog with the phase that builds it.
+#
+# A card holds the saved question, the personas to run it as (more than one opens Compare),
+# the options it sets (any stage setting from GET /stages; unset ones keep the defaults),
+# what to watch, a short explanation, and the inspector tab to open first.
+
+cards:
+  access-filter-before-retrieval:
+    phase_built: 1
+    question: What are the salary bands for level 5?
+    personas: [employee, hr, contractor]
+    options: {}
+    focus: [access, retrieve]
+    inspector: access
+    watch: >-
+      HR gets the level 5 bands with a citation. The employee is told the bands aren't in what
+      they can read; the contractor learns that bands don't apply to contractors at all. Open
+      the Access view: the salary-band chunks were the nearest matches, and the policy removed
+      them inside the search, so they never reached Claude.
+    explain: >-
+      Permissions are enforced in the retrieval query, before ranking. The persona's tenant and
+      groups are set on the database session, and a row-level security policy on the chunks
+      table hides every chunk they may not read. A prompt instruction is not a security boundary;
+      the database is.
+
+  multi-tenancy-fail-closed:
+    phase_built: 1
+    question: How many weeks of paid parental leave do I get?
+    personas: [employee, globex, anonymous]
+    options: {}
+    focus: [access, retrieve]
+    inspector: access
+    watch: >-
+      The Acme employee gets a cited answer. The Globex employee asks the same question and sees
+      none of Acme's chunks, so nothing reaches the model. The request with no identity is refused
+      at the access stage before any search runs.
+    explain: >-
+      Isolation fails closed: a chunk is visible only when the tenant on the request matches the
+      tenant on the chunk, and a request with no tenant matches nothing. Globex's own documents
+      arrive in Phase 4.
+
+  audit-log:
+    phase_built: 1
+    question: What are the salary bands for level 5?
+    personas: [manager]
+    options: {}
+    focus: [access]
+    inspector: audit
+    watch: >-
+      Every answer writes an audit entry: who asked, as which persona, the chunks used, and the
+      chunks the policy filtered out of the top results.
+    explain: >-
+      With retrieval scoped to the user, the audit log can say exactly who saw what. Switch
+      persona and ask again to see a second entry with different chunks used and filtered.
+
+  tracing:
+    phase_built: 1
+    question: How many weeks of paid parental leave does GitLab provide?
+    personas: [employee]
+    options: {}
+    focus: [access, embed_query, retrieve, assemble, generate]
+    inspector: trace
+    watch: >-
+      The pipeline strip lights each stage as it runs, with its time. The trace link opens the same
+      run in Phoenix: one span per stage, including the access check and the persona on the
+      retrieve span.
+    explain: >-
+      Every stage emits an OpenTelemetry span with OpenInference attributes, so a slow or wrong
+      answer can be traced to the stage that caused it.
+
+# The card that runs when no concept is picked.
+free_run:
+  question: How many weeks of paid parental leave do I get?
+  personas: [employee]
+  options: {}

@@ -1,0 +1,30 @@
+# Access labels: which groups may read each document, and which tenant owns it.
+# Every chunk copies its document's labels when it is indexed, and the labels are
+# re-applied to the documents and chunks whenever the API starts, so editing this
+# file and restarting the API (docker compose restart api) changes access at once.
+#
+# A chunk is visible to a persona when the tenants match and the persona holds at
+# least one of the chunk's groups. Rules are checked in order; the first match wins.
+# `match` is a shell-style pattern on the document slug.
+
+default:            # handbook pages and uploads not matched below
+  tenant: acme
+  groups: [all-staff]
+
+rules:
+  - match: acme__salary-bands
+    groups: [hr-confidential]
+    why: Salary band tables are held by the People team
+  - match: acme__manager-pay-guide
+    groups: [managers]
+    why: Guidance for people managers only
+  - match: acme__contractor-handbook
+    groups: [contractors, hr-confidential]
+    why: Written for contractors; HR partners can read it too
+  # Two employee policies that also bind contractors.
+  - match: people-group__acceptable-use-policy
+    groups: [all-staff, contractors]
+    why: Applies to contractors too
+  - match: people-group__anti-harassment
+    groups: [all-staff, contractors]
+    why: Applies to contractors too

@@ -10,6 +10,7 @@ import json
 import psycopg
 from pgvector.psycopg import register_vector
 
+from .access import init_access, label_for
 from .config import SETTINGS
 
 
@@ -106,18 +107,24 @@ def init_schema(conn: psycopg.Connection) -> None:
         );
         """
     )
+    init_access(conn)  # access labels, row-level security, audit log
 
 
 def upsert_document(conn, slug, title, url, content, source="handbook", kind="md", meta=None) -> int:
-    """Insert or update a document. If its text changed, its chunks in every index are dropped."""
+    """Insert or update a document. If its text changed, its chunks in every index are dropped.
+    Its access label (tenant, groups) comes from data/access/labels.yml."""
+    lab = label_for(slug)
     row = conn.execute("SELECT id, content FROM documents WHERE slug=%s", (slug,)).fetchone()
     if row:
         if row[1] != content:
             conn.execute("DELETE FROM chunks WHERE doc_id=%s", (row[0],))
-        conn.execute("""UPDATE documents SET title=%s, url=%s, content=%s, source=%s, kind=%s, meta=%s
-                        WHERE id=%s""", (title, url, content, source, kind, json.dumps(meta or {}), row[0]))
+        conn.execute("""UPDATE documents SET title=%s, url=%s, content=%s, source=%s, kind=%s, meta=%s,
+                               tenant=%s, access_groups=%s, access_rule=%s
+                        WHERE id=%s""", (title, url, content, source, kind, json.dumps(meta or {}),
+                                         lab["tenant"], lab["groups"], lab["rule"], row[0]))
         return row[0]
     return conn.execute(
-        """INSERT INTO documents (slug, title, url, content, source, kind, meta)
-           VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-        (slug, title, url, content, source, kind, json.dumps(meta or {}))).fetchone()[0]
+        """INSERT INTO documents (slug, title, url, content, source, kind, meta, tenant, access_groups, access_rule)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+        (slug, title, url, content, source, kind, json.dumps(meta or {}), lab["tenant"], lab["groups"],
+         lab["rule"])).fetchone()[0]

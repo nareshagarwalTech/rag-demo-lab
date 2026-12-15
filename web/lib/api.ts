@@ -1,5 +1,6 @@
 import type {
-  AskResult, Config, Doc, DocChunks, DraftResult, EvalListItem, EvalResult, Experiment, ExperimentSummary,
+  AskResult, AuditEntry, ConceptCatalog, Config, ControlResult, Doc, DocChunks, Persona, RunSettings, StageSchema,
+  StreamEvent, DraftResult, EvalListItem, EvalResult, Experiment, ExperimentSummary,
   GoldenQ, GoldenQuestion, GoldenSet, GoldenSetSummary, IndexStatus, Job, NamedConfig, Options,
 } from "./types";
 
@@ -86,7 +87,56 @@ export const api = {
   evals: () => req<EvalListItem[]>("/evals"),
   evalById: <R,>(id: number) => req<EvalResult<R>>(`/evals/${id}`),
   job: <R,>(id: string) => req<Job<R>>(`/jobs/${id}`),
+
+  stages: () => req<{ stages: StageSchema[]; defaults: RunSettings }>("/stages"),
+  personas: () => req<{ default: string; personas: Persona[] }>("/personas"),
+  concepts: () => req<ConceptCatalog>("/concepts"),
+  audit: (limit = 20) => req<AuditEntry[]>(`/audit?limit=${limit}`),
 };
+
+/** One run through POST /ask/stream: calls onEvent as each stage starts and ends, and
+ *  resolves with the result (or rejects with the run's error). */
+export async function askStream(
+  body: { question: string; config: RunSettings; persona: string; score?: boolean },
+  onEvent: (e: StreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<ControlResult> {
+  let r: Response;
+  try {
+    r = await fetch(API + "/ask/stream", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ score: false, ...body }), signal,
+    });
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw e;
+    throw new Error(`Can't reach the lab API at ${API}. Is \`docker compose up\` running?`);
+  }
+  if (!r.ok || !r.body) {
+    const b = (await r.json().catch(() => ({}))) as { detail?: unknown };
+    throw new Error(typeof b.detail === "string" ? b.detail : `${r.status} ${r.statusText}`);
+  }
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  let result: ControlResult | null = null;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const line = buf.slice(0, i).split("\n").find((l) => l.startsWith("data: "));
+      buf = buf.slice(i + 2);
+      if (!line) continue;
+      const e = JSON.parse(line.slice(6)) as StreamEvent;
+      onEvent(e);
+      if (e.type === "result") result = e.result;
+      if (e.type === "error") throw new Error(e.error);
+    }
+  }
+  if (!result) throw new Error("The run ended without a result");
+  return result;
+}
 
 /** Poll a background job until it finishes; returns its result or throws its error. */
 export async function waitJob<R>(job: Job, onProgress?: (j: Job<R>) => void): Promise<R> {

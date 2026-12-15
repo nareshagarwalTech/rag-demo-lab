@@ -1,14 +1,20 @@
 # RAG demo lab
 
-A glass-box RAG lab (plan: <https://claude.ai/artifact/3pKRB9sWyCo1h558GopCFu>). Phase 1 is the
-**Policy desk** use case with the POC preset: one handbook corpus, a naive pipeline, a 30-question
-tagged golden set, and every stage traced in Arize Phoenix. On top of that sits the **lab UI**: set
-two configs side by side, load a document (Markdown or PDF), ask, and see what each change does to
-retrieval, the answer, cost and time, then measure it over the whole golden set.
+A glass-box RAG lab (plan: <https://claude.ai/artifact/3pKRB9sWyCo1h558GopCFu>). Phase 0 of the plan
+is the **Policy desk** use case with the POC preset: one handbook corpus, a naive pipeline, a
+30-question tagged golden set, and every stage traced in Arize Phoenix. On top of that sits the **lab
+UI**: set two configs side by side, load a document (Markdown or PDF), ask, and see what each change
+does to retrieval, the answer, cost and time, then measure it over the whole golden set.
+
+Phase 1 adds the **control room** (a concept catalog, an options drawer built from the settings each
+stage declares, and a pipeline strip that lights up live) and **personas with access control**: the
+same question gives each persona a different, correct answer, because retrieval runs under Postgres
+row-level security.
 
 ```
 parse → chunk (heading-aware, ≤1800 chars / 200 overlap) → embed (Qwen3-Embedding 0.6B, Ollama)
-      → index (Postgres + pgvector, exact cosine search) → retrieve (dense top-5)
+      → index (Postgres + pgvector, exact cosine search; each chunk keeps its access labels)
+      → access (the persona's tenant + groups) → retrieve (dense top-5, under row-level security)
       → assemble (chunks as document blocks) → generate + cite (Claude Sonnet 5.5, citations API)
 ```
 
@@ -21,7 +27,7 @@ brew services start ollama && ollama pull qwen3-embedding:0.6b   # once
 cp .env.example .env    # then put your ANTHROPIC_API_KEY in .env
 docker compose up -d --build                      # first build pulls Docling's models (~4 GB image)
 open http://localhost:3100                        # the lab UI
-curl -X POST localhost:8000/ingest                # 26 pages → 686 chunks, ~30 s (?chunker=fixed for the old way)
+curl -X POST localhost:8000/ingest                # 26 handbook pages + 3 Acme docs → 691 chunks, ~30 s (?chunker=fixed for the old way)
 scripts/ask.sh "How many weeks of paid parental leave does GitLab provide?"
 docker compose exec api python -m app.eval_retrieval   # golden-set retrieval metrics, no LLM calls
 docker compose exec api python -m app.check_chunks     # are chunk heading labels true? (--chunker fixed to compare)
@@ -39,7 +45,80 @@ default for loopback; turn `PHOENIX_ENABLE_AUTH` back on before exposing it anyw
 
 ## The lab UI
 
-Four tabs at http://localhost:3100:
+Five tabs at http://localhost:3100. The **Control room** is the default.
+
+### Control room (Phase 1)
+
+- **Top bar:** the persona switcher, which shows the persona's tenant and access groups. **Compare
+  personas** runs the same question as 2–4 personas side by side. **Explain** puts a short note on
+  every panel. The maturity preset and Guided tour arrive in Phase 6.
+- **Concept catalog (left):** all 75 concepts from the plan, searchable and grouped by the eight
+  stages. Four cards are live: *Access filter before retrieval*, *Multi-tenancy, fail closed*, *Audit
+  log* and *Tracing*. Picking one loads its saved question, personas and options, and shows what to
+  watch. Each other concept shows its demo as the plan describes it, plus the phase that builds it
+  (`data/concepts/catalog.json`, cards in `data/concepts/cards.yml`).
+- **Run area (centre):** the question box. Each persona gets a pipeline strip that lights up stage by
+  stage as the run streams (`POST /ask/stream`, server-sent events), then the answer with its
+  citations.
+- **Options drawer (right):** every setting of every stage, built only from `GET /stages`. Each
+  stage class declares its settings as `OPTIONS` in `stages.py`, and the API validates run configs
+  against the same declarations. The card's stages sit on top, changed options turn orange, and
+  Reset goes back to the card's settings.
+- **Inspector (bottom):** four tabs.
+  - **Access view:** chunks readable and hidden, each hidden document with the rule that hid it,
+    the top-k an unfiltered search would have returned (**See as admin** greys out what the policy
+    removed), and the audit entry.
+  - **Retrieved chunks.**
+  - **Audit log:** who asked, as which persona, chunks used and filtered.
+  - **Trace:** per-stage times and the Phoenix link.
+
+  The other inspector tabs in the plan arrive in Phases 2–3.
+
+### Personas and access control
+
+The personas are in `data/access/personas.yml`, as in the plan: employee, people manager, HR
+partner, SRE, finance analyst, contractor, Globex employee and no identity. The document labels are
+in `data/access/labels.yml`. The handbook pages are `all-staff` in tenant `acme`. Three planted Acme
+documents in `data/acme/` are restricted:
+
+- **Salary bands:** `hr-confidential`.
+- **Managers' pay guide:** `managers`.
+- **Contractor handbook:** `contractors`.
+
+The acceptable-use and anti-harassment pages are also readable by contractors. Labels are re-applied
+to documents and chunks every time the API starts.
+
+How it's enforced: each chunk row carries `tenant` and `access_groups`. Retrieval runs inside
+`access.as_persona()`, which does `SET LOCAL ROLE lab_reader` and puts the persona's claims in
+transaction-local settings (`app.tenant`, `app.groups`). The row-level security policy on `chunks`
+and `documents` then removes every row the claims don't cover, inside the vector search and before
+ranking. `lab_reader` is neither a superuser nor the table owner, so the app can't skip the policy
+by mistake. If no claims are set, nothing matches. A request with no identity is refused at the
+access stage, before any search. If nothing the persona may read matches, no model call is made.
+
+Phase 1 gate, "What are the salary bands for level 5?" (card *Access filter before retrieval*):
+
+| Persona | Answer |
+|---|---|
+| Employee | No bands in what they can read; ranges sit around a midpoint (cites the compensation page) |
+| HR partner | The L5 bands: Engineering $188k–$254k (midpoint $221k), Support, People (cites the salary bands) |
+| Contractor | Salary bands and levels apply to employees only (cites the contractor handbook) |
+| People manager | Managers don't see band tables; ask the HR partner (cites the managers' guide) |
+| Globex employee | Nothing readable; no model call |
+| No identity | Refused at the access stage; no search |
+
+The Ask, Evaluate and Experiment tabs and `scripts/ask.sh` run as the default persona (employee).
+The employee can read exactly the 26 handbook pages, so the retrieval baseline below is unchanged.
+
+```bash
+curl -s localhost:8000/personas                      # personas and their claims
+curl -s localhost:8000/access/labels                 # every document's tenant and groups
+curl -s localhost:8000/audit?limit=5                 # who asked what, chunks used and filtered
+curl -s -X POST localhost:8000/ask -H 'content-type: application/json' \
+  -d '{"question":"What are the salary bands for level 5?","persona":"hr","score":false}'
+```
+
+### The other tabs
 
 - **Experiment** (the demo flow): 1) pick or upload the documents (PDF or Markdown); 2) pick, upload
   (CSV/JSONL, template provided) or have Claude **draft** a golden set from those documents, then
@@ -97,7 +176,8 @@ bge-m3 beat the baseline.
 
 ## Layout
 
-- `api/app/stages.py` — the stage engine: one small class per stage, each emitting an OpenInference span
+- `api/app/stages.py` — the stage engine: one small class per stage, each emitting an OpenInference span and declaring its settings (`OPTIONS`; `GET /stages`)
+- `api/app/access.py` — personas, access labels, the `lab_reader` role and row-level security policies, the Access view report, the audit log
 - `api/app/pipeline.py` — ingestion and query pipelines; every run is also written to the `runs` table
 - `api/app/config.py` — `RunConfig`: a run is a config plus a question. Later phases add switches here
 - `api/app/evaluation.py` — retrieval eval (recall@k, hit@k, MRR, precision by tag) and answer eval
@@ -109,6 +189,10 @@ bge-m3 beat the baseline.
 - `web/` — the lab UI (Next.js 16, Plotly), built and run in Docker
 - `data/handbook/` — 26 GitLab Handbook pages (CC BY-SA 4.0, see `LICENSE`), pinned to the commit in `COMMIT`; refetch with `scripts/fetch_handbook.sh`
 - `data/golden/policy_desk.jsonl` — 30 questions: expected answer, evidence as *(doc, verbatim quote)*, and tags
+- `data/acme/` — three planted, access-restricted Acme documents (invented data for the access demo)
+- `data/access/` — `personas.yml` (the claims each persona carries) and `labels.yml` (who may read which document)
+- `data/concepts/` — the 75-concept catalog from the plan, and the live demo cards
+- `web/components/control/` — the control room: catalog, options drawer, run columns with the live strip, inspector
 
 Evidence is stored as quotes, not chunk ids, so the golden set survives any change of chunking.
 

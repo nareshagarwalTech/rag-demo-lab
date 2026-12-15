@@ -135,7 +135,8 @@ export default function DocumentsTab({ docs, reloadDocs, configs, compare, scope
                 onChange={(e) => setScope(e.target.checked ? [...scope, d.slug] : scope.filter((s) => s !== d.slug))} />
               <div className="grow" style={{ minWidth: 0 }}>
                 <div className="ellipsis small"><b>{d.title}</b></div>
-                <div className="tiny muted ellipsis">{d.source === "upload" ? `uploaded ${d.kind.toUpperCase()}` : "handbook"} · {(d.chars / 1000).toFixed(1)}k chars</div>
+                <div className="tiny muted ellipsis">{d.source === "upload" ? `uploaded ${d.kind.toUpperCase()}` : d.source === "acme" ? "Acme (planted)" : "handbook"} · {(d.chars / 1000).toFixed(1)}k chars
+                  {d.access_groups && d.access_groups.join(",") !== "all-staff" && <> · <span title="Access groups that may read it">{d.access_groups.join(", ")}</span></>}</div>
               </div>
               {d.source === "upload" && <span className="pill b">{d.kind}</span>}
             </div>

@@ -1,7 +1,11 @@
 """The stage engine. Each stage is a small class: config in, input in, output out,
 and one trace span. Stages: parse (Markdown; PDFs via the Docling parser service) -> chunk (fixed |
-heading-aware) -> embed (Ollama) -> index (pgvector) -> retrieve (dense top-k)
--> assemble (document blocks) -> generate + cite (Claude)."""
+heading-aware) -> embed (Ollama) -> index (pgvector) -> access (persona's claims) -> retrieve
+(dense top-k, under row-level security) -> assemble (document blocks) -> generate + cite (Claude).
+
+Each stage class declares the settings it reads, as OPTIONS. The lab UI builds every control in
+its options drawer from these declarations (GET /stages), and the API validates run configs
+against them, so a new setting is one Option on its stage, not a UI change."""
 from __future__ import annotations
 
 import json
@@ -14,8 +18,50 @@ import httpx
 import numpy as np
 import yaml
 
+from .access import Persona, as_persona
 from .config import PRICES, SETTINGS, RunConfig, fallback_kwargs
 from .tracing import set_output, stage_span
+
+
+# ---------------------------------------------------------------- settings each stage declares
+
+
+@dataclass(frozen=True)
+class Option:
+    """One setting of one stage. `key` is the RunConfig field it sets."""
+    key: str
+    label: str
+    help: str
+    type: str = "choice"            # choice | int
+    choices: tuple = ()             # ((value, label), ...) for a fixed list
+    choices_from: str | None = None  # a list the API fills in: "claude_models" | "embed_models"
+    min: int | None = None
+    max: int | None = None
+    step: int | None = None
+    rebuilds_index: bool = False    # changing it needs a new index (chunk + embed again)
+    phase: str | None = None        # a later phase adds more values
+
+    def schema(self, dynamic: dict) -> dict:
+        d = {k: v for k, v in self.__dict__.items() if v not in (None, ())}
+        if self.choices:
+            d["choices"] = [{"value": v, "label": lab} for v, lab in self.choices]
+        if self.choices_from:
+            d["choices"] = dynamic.get(self.choices_from, [])
+        return d
+
+    def check(self, value, dynamic: dict) -> str | None:
+        if self.type == "int":
+            if not isinstance(value, int) or (self.min is not None and value < self.min) or (
+                    self.max is not None and value > self.max):
+                return f"{self.label} must be a whole number from {self.min} to {self.max}"
+            return None
+        allowed = [v for v, _ in self.choices] if self.choices else [c["value"] for c in dynamic.get(
+            self.choices_from, [])]
+        if self.choices_from == "embed_models":
+            return None  # any model Ollama can pull; an unknown one fails at build time with Ollama's message
+        if value not in allowed:
+            return f"unknown {self.label.lower()} {value!r}; choose from {allowed}"
+        return None
 
 # ---------------------------------------------------------------- parse
 
@@ -35,6 +81,8 @@ _HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
 
 class MarkdownParser:
     """Strips Hugo front matter and shortcodes; keeps Markdown headings."""
+    STAGE = "parse"
+    OPTIONS = ()  # PDFs go through Docling; parser choices are a Phase 2 card
 
     def parse(self, path: Path) -> Document:
         slug = path.stem
@@ -71,7 +119,22 @@ class Chunk:
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$", re.M)
 
 
-class FixedChunker:
+CHUNKERS = (("heading", "Heading-aware"), ("fixed", "Fixed size"))
+
+
+class Chunker:
+    STAGE = "chunk"
+    OPTIONS = (
+        Option("chunker", "Chunker", "How documents are cut: at headings, or every N characters",
+               choices=CHUNKERS, rebuilds_index=True, phase="Phase 2 adds semantic and parent-child"),
+        Option("chunk_chars", "Chunk size (chars)", "Largest chunk, in characters (about 4 per token)",
+               type="int", min=100, max=8000, step=100, rebuilds_index=True),
+        Option("chunk_overlap", "Overlap (chars)", "Characters repeated between neighbouring pieces",
+               type="int", min=0, max=2000, step=50, rebuilds_index=True),
+    )
+
+
+class FixedChunker(Chunker):
     """Fixed-size character windows with overlap, cut at whitespace. Each chunk
     records the heading path in force where it starts (for citations)."""
 
@@ -113,7 +176,7 @@ def _headings_outside_fences(text: str) -> list[tuple[int, int, str]]:
             if not any(a <= m.start() < b for a, b in fences)]
 
 
-class HeadingAwareChunker:
+class HeadingAwareChunker(Chunker):
     """Splits on Markdown headings, so every chunk lies inside one section and
     carries that section's full heading path. Rules:
       - a section that fits in `size` chars is one chunk;
@@ -179,6 +242,12 @@ QWEN_QUERY_INSTRUCT = "Instruct: Given a question about company policy, retrieve
 
 
 class OllamaEmbedder:
+    STAGE = "embed"
+    OPTIONS = (
+        Option("embed_model", "Embedding model", "Turns text into vectors (local, via Ollama)",
+               choices_from="embed_models", rebuilds_index=True),
+    )
+
     def __init__(self, model: str):
         self.model = model
         self.http = httpx.Client(base_url=SETTINGS.ollama_url, timeout=300)
@@ -192,6 +261,31 @@ class OllamaEmbedder:
         # Qwen3-Embedding expects an instruction on the query side only.
         prefix = QWEN_QUERY_INSTRUCT if "qwen3-embedding" in self.model else ""
         return self.embed([prefix + question])[0]
+
+
+# ---------------------------------------------------------------- access
+
+
+class NoIdentity(Exception):
+    pass
+
+
+class AccessFilter:
+    """Resolves who is asking. The persona's tenant and groups become the claims that the
+    row-level security policy checks inside the retrieval query. No identity: refused here,
+    before any search runs."""
+    STAGE = "access"
+    OPTIONS = ()  # the persona is picked in the top bar; prompt-only and post-filter modes are Phase 4 cards
+
+    def check(self, question: str, p: Persona) -> Persona:
+        with stage_span("access", "GUARDRAIL", question, **{"lab.persona": p.id, "lab.tenant": p.tenant or "",
+                                                           "lab.groups": list(p.groups)}) as span:
+            if not p.has_identity:
+                set_output(span, {"decision": "blocked", "reason": "no identity"})
+                raise NoIdentity(p.id)
+            set_output(span, {"decision": "allowed", "tenant": p.tenant, "groups": list(p.groups),
+                              "enforced_by": "row-level security in the retrieval query"})
+            return p
 
 
 # ---------------------------------------------------------------- retrieve
@@ -210,27 +304,42 @@ class Hit:
 
 
 class VectorRetriever:
-    """Dense top-k by cosine similarity, within one index (and optionally some documents)."""
+    """Dense top-k by cosine similarity, within one index (and optionally some documents),
+    over only the chunks the persona may read: the query runs under row-level security."""
+    STAGE = "retrieve"
+    OPTIONS = (
+        Option("retriever", "Retriever", "How chunks are found",
+               choices=(("vector", "Dense vector (cosine)"),), phase="Phase 2 adds BM25, hybrid and reranking"),
+        Option("top_k", "Top-k chunks", "How many chunks go to Claude", type="int", min=1, max=50, step=1),
+    )
 
-    def __init__(self, conn, embedder: OllamaEmbedder):
+    def __init__(self, conn, embedder: OllamaEmbedder, persona: Persona | None = None, on_event=None):
+        from .access import get_persona
         self.conn, self.embedder = conn, embedder
+        self.persona = persona or get_persona(None)
+        self.on_event = on_event or (lambda *a, **k: None)
         self.timings: dict = {}
         self.qvec = None
 
     def retrieve(self, question: str, cfg: RunConfig, docs: list[str] | None = None) -> list[Hit]:
         import time
         t = time.perf_counter()
+        self.on_event("embed_query", "start")
         with stage_span("embed_query", "EMBEDDING", question,
                         **{"embedding.model_name": cfg.embed_model}) as span:
             qvec = self.embedder.embed_query(question)
             span.set_attribute("embedding.embeddings.0.embedding.text", question)
             span.set_attribute("lab.vector_preview", str([round(x, 4) for x in qvec[:8]]))
         self.timings["embed_query_ms"] = round((time.perf_counter() - t) * 1000)
+        self.on_event("embed_query", "end", ms=self.timings["embed_query_ms"], detail=f"{len(qvec)} dims")
         self.qvec = np.array(qvec)
         t = time.perf_counter()
+        self.on_event("retrieve", "start")
         with stage_span("retrieve", "RETRIEVER", question, **{"lab.retriever": cfg.retriever,
                                                              "lab.top_k": cfg.top_k,
-                                                             "lab.index": cfg.index_key}) as span:
+                                                             "lab.index": cfg.index_key,
+                                                             "lab.persona": self.persona.id}) as span, \
+                as_persona(self.conn, self.persona):
             doc_filter = "AND d.slug = ANY(%s)" if docs else ""
             params = [self.qvec, cfg.index_key] + ([docs] if docs else []) + [self.qvec, cfg.top_k]
             rows = self.conn.execute(
@@ -252,6 +361,8 @@ class VectorRetriever:
             set_output(span, [{"rank": h.rank, "chunk_id": h.chunk_id, "doc": h.doc_slug,
                                "heading": h.heading, "score": round(h.score, 4)} for h in hits])
         self.timings["search_ms"] = round((time.perf_counter() - t) * 1000)
+        self.on_event("retrieve", "end", ms=self.timings["search_ms"],
+                      detail=f"{len(hits)} chunks" + (f", top {hits[0].score:.2f}" if hits else ""))
         return hits
 
     def full_rank(self, chunk_ids: list[int], cfg: RunConfig, docs: list[str] | None = None) -> dict:
@@ -261,14 +372,17 @@ class VectorRetriever:
             return {}
         doc_filter = "AND d.slug = ANY(%s)" if docs else ""
         out = {}
-        for cid in chunk_ids:
-            params = [cfg.index_key] + ([docs] if docs else []) + [self.qvec, self.qvec, cid]
-            r = self.conn.execute(
-                f"""SELECT count(*) + 1 FROM chunks c JOIN documents d ON d.id = c.doc_id
-                    WHERE c.index_key = %s {doc_filter}
-                      AND (c.embedding <=> %s) < (SELECT embedding <=> %s FROM chunks WHERE id = %s)""",
-                params).fetchone()
-            out[cid] = r[0]
+        with as_persona(self.conn, self.persona):  # rank among the chunks this persona can see
+            for cid in chunk_ids:
+                params = [cfg.index_key] + ([docs] if docs else []) + [self.qvec, self.qvec, cid]
+                r = self.conn.execute(
+                    f"""SELECT count(*) + 1, (SELECT count(*) FROM chunks WHERE id = %s)
+                        FROM chunks c JOIN documents d ON d.id = c.doc_id
+                        WHERE c.index_key = %s {doc_filter}
+                          AND (c.embedding <=> %s) < (SELECT embedding <=> %s FROM chunks WHERE id = %s)""",
+                    [cid, *params]).fetchone()
+                if r[1]:  # a gold chunk this persona can't read has no rank for them
+                    out[cid] = r[0]
         return out
 
 
@@ -284,6 +398,8 @@ Rules:
 
 class DocumentBlockAssembler:
     """Each retrieved chunk becomes a plain-text document block with citations on."""
+    STAGE = "assemble"
+    OPTIONS = ()  # prompt templates and context budget are Phase 3 cards
 
     def assemble(self, question: str, hits: list[Hit]) -> list[dict]:
         with stage_span("assemble", "CHAIN", question, **{"lab.chunks": len(hits)}) as span:
@@ -311,6 +427,15 @@ class Answer:
 
 
 class ClaudeGenerator:
+    STAGE = "generate"
+    OPTIONS = (
+        Option("model", "Claude model", "The Claude model that writes the answer", choices_from="claude_models"),
+        Option("effort", "Effort", "How hard Claude thinks before answering",
+               choices=(("low", "low"), ("medium", "medium"), ("high", "high"))),
+        Option("citations", "Citations", "How sources are attached to the answer",
+               choices=(("native", "Citations API (document blocks)"),), phase="Phase 3 adds prompt-based citations"),
+    )
+
     def __init__(self):
         self.client = anthropic.Anthropic()
 
@@ -366,3 +491,45 @@ class ClaudeGenerator:
             span.set_attribute("lab.citations", len(cites))
             set_output(span, text)
             return Answer(text, cites, usage, resp.model, resp.stop_reason)
+
+
+# ---------------------------------------------------------------- the pipeline, as the UI sees it
+
+PIPELINE = (
+    # (stage, class, title, runs in, what it does)
+    ("parse", MarkdownParser, "Parse", "ingest", "Markdown as is; PDFs through Docling"),
+    ("chunk", Chunker, "Chunk", "ingest", "Cut each document into pieces"),
+    ("embed", OllamaEmbedder, "Embed", "ingest", "One vector per chunk (Ollama, local)"),
+    ("index", None, "Index", "ingest", "Postgres + pgvector, exact cosine search; each chunk keeps its access labels"),
+    ("access", AccessFilter, "Access", "query", "The persona's tenant and groups; no identity is refused here"),
+    ("embed_query", OllamaEmbedder, "Embed question", "query", "The question as a vector, same model as the index"),
+    ("retrieve", VectorRetriever, "Retrieve", "query", "Top-k nearest chunks, only among those the persona may read"),
+    ("assemble", DocumentBlockAssembler, "Assemble", "query", "Chunks become document blocks with citations on"),
+    ("generate", ClaudeGenerator, "Generate + cite", "query", "Claude answers from the blocks and cites them"),
+)
+
+
+def stage_options() -> list[Option]:
+    seen, out = set(), []
+    for _, cls, *_ in PIPELINE:
+        for o in getattr(cls, "OPTIONS", ()) if cls else ():
+            if o.key not in seen:
+                seen.add(o.key)
+                out.append(o)
+    return out
+
+
+def stage_schemas(dynamic: dict) -> list[dict]:
+    """Every stage with the settings it declares, for the options drawer."""
+    out, seen = [], set()
+    for stage, cls, title, runs_in, about in PIPELINE:
+        opts = [o for o in (getattr(cls, "OPTIONS", ()) if cls else ()) if o.key not in seen]
+        seen.update(o.key for o in opts)
+        out.append({"stage": stage, "title": title, "runs_in": runs_in, "about": about,
+                    "class": cls.__name__ if cls else None, "options": [o.schema(dynamic) for o in opts]})
+    return out
+
+
+def check_config(cfg: RunConfig, dynamic: dict) -> list[str]:
+    """Problems with a config, judged by the settings each stage declares."""
+    return [e for o in stage_options() if (e := o.check(getattr(cfg, o.key), dynamic))]

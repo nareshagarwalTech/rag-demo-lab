@@ -2,13 +2,14 @@
 import { useCallback, useEffect, useState } from "react";
 import AskTab, { type AskState } from "@/components/AskTab";
 import ConfigCard from "@/components/ConfigCard";
+import ControlRoom from "@/components/control/ControlRoom";
 import DocumentsTab from "@/components/DocumentsTab";
 import EvalTab, { type EvalState } from "@/components/EvalTab";
 import ExperimentTab from "@/components/experiment/ExperimentTab";
 import { api, ensureIndex, PHOENIX } from "@/lib/api";
 import type { AskResult, Config, Doc, GoldenQ, GoldenSetSummary, Job, Options, Slot } from "@/lib/types";
 
-type Tab = "experiment" | "ask" | "documents" | "evaluate";
+type Tab = "control" | "experiment" | "ask" | "documents" | "evaluate";
 type Build = { job: Job | null; error: string | null };
 
 const pick = (d: Options["defaults"]): Config => ({
@@ -17,7 +18,7 @@ const pick = (d: Options["defaults"]): Config => ({
 });
 
 export default function Home() {
-  const [tab, setTab] = useState<Tab>("experiment");
+  const [tab, setTab] = useState<Tab>("control");
   const [theme, setTheme] = useState("light");
   const [options, setOptions] = useState<Options | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
@@ -124,14 +125,14 @@ export default function Home() {
     return <div style={{ padding: 40 }} className="row muted"><span className="spinner" /> Loading the lab…</div>;
 
   return (
-    <div className={`shell ${tab === "experiment" ? "no-side" : ""}`}>
+    <div className={`shell ${tab === "experiment" || tab === "control" ? "no-side" : ""} ${tab === "control" ? "full" : ""}`}>
       <header className="topbar">
         <div className="brand"><span className="dot" /> RAG Lab</div>
         <nav className="tabs">
-          {(["experiment", "ask", "documents", "evaluate"] as Tab[]).map((t) => (
+          {(["control", "experiment", "ask", "documents", "evaluate"] as Tab[]).map((t) => (
             <button key={t} className={`tab ${tab === t ? "active" : ""}`}
               onClick={() => { setTab(t); if (t === "ask") api.goldenSets().then(setGoldenSets).catch(() => {}); }}>
-              {t === "experiment" ? "Experiment" : t === "ask" ? "Ask (A vs B)" : t === "documents" ? `Documents (${docs.length})` : "Evaluate (A vs B)"}
+              {t === "control" ? "Control room" : t === "experiment" ? "Experiment" : t === "ask" ? "Ask (A vs B)" : t === "documents" ? `Documents (${docs.length})` : "Evaluate (A vs B)"}
             </button>
           ))}
         </nav>
@@ -177,6 +178,7 @@ export default function Home() {
       </aside>
 
       <main className="main">
+        <div hidden={tab !== "control"} className="cr-host"><ControlRoom /></div>
         {tab === "experiment" && <ExperimentTab options={options} docs={docs} reloadDocs={reloadDocs} theme={theme} />}
         {tab === "ask" && (
           <AskTab state={ask} setState={setAsk} golden={golden} compare={compare} scope={scope}

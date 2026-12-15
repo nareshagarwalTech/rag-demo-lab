@@ -5,7 +5,7 @@ import type { AskResult, Citation, Slot } from "@/lib/types";
 import QualityCard from "./QualityCard";
 
 /** Light Markdown: paragraphs, bullet lists, **bold**, and [n] citation markers as pills. */
-function AnswerText({ text, citations }: { text: string; citations: Citation[] }) {
+export function AnswerText({ text, citations }: { text: string; citations: Citation[] }) {
   const byN = new Map(citations.map((c) => [c.n, c]));
   const inline = (s: string, key: string) => {
     const parts = s.split(/(\*\*[^*]+\*\*|\[\d+\])/g);

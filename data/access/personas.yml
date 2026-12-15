@@ -1,0 +1,49 @@
+# Personas for the persona switcher. Each one is a set of claims, like a login token:
+# the access groups and tenant it carries. Retrieval runs as a database role whose
+# row-level security policy compares these claims with each chunk's labels.
+#
+# "Lab (no persona)" isn't listed: there isn't one. Every query runs as some persona;
+# the Ask, Evaluate and Experiment tabs and scripts/ask.sh run as `default`.
+default: employee
+
+personas:
+  - id: employee
+    name: Employee
+    groups: [all-staff]
+    tenant: acme
+    shows: The baseline answer
+  - id: manager
+    name: People manager
+    groups: [all-staff, managers]
+    tenant: acme
+    shows: Manager-only guidance appears in the same answer
+  - id: hr
+    name: HR partner
+    groups: [all-staff, managers, hr-confidential]
+    tenant: acme
+    shows: Salary bands, with a citation
+  - id: sre
+    name: SRE
+    groups: [all-staff, engineering, oncall]
+    tenant: acme
+    shows: Runbooks and incident reviews (Ops copilot corpus, Phase 2)
+  - id: finance
+    name: Finance analyst
+    groups: [all-staff, finance]
+    tenant: acme
+    shows: Forecast tables through the SQL tool (Phase 5)
+  - id: contractor
+    name: Contractor
+    groups: [contractors]
+    tenant: acme
+    shows: Only the contractor handbook and the policies that apply to contractors
+  - id: globex
+    name: Globex employee
+    groups: [all-staff]
+    tenant: globex
+    shows: A second tenant that sees none of Acme's data
+  - id: anonymous
+    name: No identity
+    groups: []
+    tenant: null
+    shows: The request is refused before any search runs
