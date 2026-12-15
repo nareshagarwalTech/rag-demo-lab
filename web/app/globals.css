@@ -12,6 +12,10 @@
   --a-soft: rgba(37, 99, 201, 0.1);
   --b: #c2560c;
   --b-soft: rgba(194, 86, 12, 0.1);
+  --c: #0f8a7e;
+  --c-soft: rgba(15, 138, 126, 0.1);
+  --d: #8045c9;
+  --d-soft: rgba(128, 69, 201, 0.1);
   --good: #1d8048;
   --good-soft: rgba(29, 128, 72, 0.12);
   --bad: #c03636;
@@ -36,6 +40,10 @@
   --a-soft: rgba(122, 167, 255, 0.14);
   --b: #ff9d5c;
   --b-soft: rgba(255, 157, 92, 0.14);
+  --c: #4fd1c0;
+  --c-soft: rgba(79, 209, 192, 0.14);
+  --d: #c09bff;
+  --d-soft: rgba(192, 155, 255, 0.14);
   --good: #52c785;
   --good-soft: rgba(82, 199, 133, 0.14);
   --bad: #ff7b7b;
@@ -131,8 +139,31 @@ label.field.changed input, label.field.changed select { border-color: var(--b); 
 .slot-tag { font-weight: 800; border-radius: 6px; width: 22px; height: 22px; display: inline-grid; place-items: center; font-size: 12px; color: #fff; }
 .slot-tag.A { background: var(--a); }
 .slot-tag.B { background: var(--b); }
+.slot-tag.C { background: var(--c); }
+.slot-tag.D { background: var(--d); }
 .card.slot-A { border-top: 3px solid var(--a); }
 .card.slot-B { border-top: 3px solid var(--b); }
+
+/* ---------- experiment */
+.shell.no-side { grid-template-columns: 1fr; }
+.shell.no-side .sidebar { display: none; }
+.step { display: grid; grid-template-columns: 30px 1fr; gap: 12px; }
+.step-num { width: 28px; height: 28px; border-radius: 50%; background: var(--text); color: var(--bg); display: grid; place-items: center; font-weight: 700; font-size: 13px; margin-top: 14px; }
+.step-num.done { background: var(--good); }
+.matrix { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 13px; }
+.matrix th, .matrix td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.matrix th.rowhead { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; width: 150px; white-space: nowrap; }
+.matrix td.cell.diff input, .matrix td.cell.diff select { border-color: var(--b); background: var(--b-soft); }
+.matrix td.cell input, .matrix td.cell select { padding: 4px 7px; }
+.matrix .colhead { border-top: 3px solid var(--border); border-radius: 6px 6px 0 0; }
+.qtable { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.qtable td, .qtable th { border-bottom: 1px solid var(--border); padding: 5px 6px; vertical-align: top; text-align: left; }
+.qtable th { font-size: 11px; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.qtable textarea, .qtable input[type="text"] { font-size: 12.5px; padding: 4px 6px; min-height: 0; }
+.qtable textarea { min-height: 34px; }
+.best { color: var(--good); font-weight: 700; }
+.insight { border-left: 3px solid var(--a); padding: 6px 10px; background: var(--panel-2); border-radius: 0 8px 8px 0; font-size: 13px; }
+.scroll-x { overflow-x: auto; }
 
 .progress { height: 6px; background: var(--panel-2); border-radius: 99px; overflow: hidden; }
 .progress > div { height: 100%; background: var(--a); transition: width 0.3s; }
@@ -211,3 +242,17 @@ table.t td.num, table.t th.num { text-align: right; font-variant-numeric: tabula
 .kpi .l { font-size: 11.5px; color: var(--muted); }
 details > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .plot-loading { height: 260px; display: grid; place-items: center; color: var(--faint); }
+
+/* ---------- KPI tiles */
+.kpi.kpi-good { box-shadow: inset 3px 0 0 var(--good); }
+.kpi.kpi-warn { box-shadow: inset 3px 0 0 var(--warn); }
+.kpi.kpi-bad { box-shadow: inset 3px 0 0 var(--bad); }
+.kpi.kpi-good .v { color: var(--good); }
+.kpi.kpi-warn .v { color: var(--warn); }
+.kpi.kpi-bad .v { color: var(--bad); }
+.kpi { cursor: help; }
+.goldline.warnline { background: var(--warn-soft); color: var(--warn); }
+.lvl-good { color: var(--good); font-weight: 600; }
+.lvl-warn { color: var(--warn); font-weight: 600; }
+.lvl-bad { color: var(--bad); font-weight: 600; }
+.qtable td.mono { white-space: nowrap; }

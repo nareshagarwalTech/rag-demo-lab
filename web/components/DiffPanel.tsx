@@ -1,6 +1,8 @@
 "use client";
 import { fmtMs, fmtUsd } from "@/lib/api";
 import type { AskResult, Config } from "@/lib/types";
+import { fmtKpi, KPIS, kpiLevel } from "@/lib/kpis";
+import { runKpis } from "./QualityCard";
 
 const LABELS: Record<keyof Config, string> = {
   chunker: "Chunker",
@@ -32,7 +34,7 @@ export default function DiffPanel({ a, b }: { a: AskResult; b: AskResult }) {
   const bKeys = new Map(b.retrieved.map((r) => [key(r), r]));
   const entered = b.retrieved.filter((r) => !aKeys.has(key(r)));
   const left = a.retrieved.filter((r) => !bKeys.has(key(r)));
-  const goldRank = (r: AskResult) => (r.gold && !r.gold.unanswerable ? r.gold.best_rank : null);
+  const goldRank = (r: AskResult) => (r.gold && "best_rank" in r.gold ? r.gold.best_rank : null);
   const ga = goldRank(a), gb = goldRank(b);
 
   let verdict = "";
@@ -66,6 +68,30 @@ export default function DiffPanel({ a, b }: { a: AskResult; b: AskResult }) {
         )}
       </div>
       {verdict && <div className={`goldline ${verdict.includes("fixes") || verdict.includes("higher") ? "good" : verdict.includes("breaks") || verdict.includes("lower") ? "bad" : "neutral"}`}>{verdict}</div>}
+
+      <table className="t">
+        <thead>
+          <tr><th>Quality KPI</th><th className="num">A</th><th className="num">B</th><th className="num">B vs A</th></tr>
+        </thead>
+        <tbody>
+          {KPIS.map((k) => {
+            const va = runKpis(a)[k.key], vb = runKpis(b)[k.key];
+            if (va == null && vb == null) return null;
+            const na = typeof va === "boolean" ? (va ? 1 : 0) : va, nb = typeof vb === "boolean" ? (vb ? 1 : 0) : vb;
+            const d = na != null && nb != null ? nb - na : null;
+            return (
+              <tr key={k.key} title={`${k.what}\nIf low: ${k.decide}`}>
+                <td>{k.label}</td>
+                <td className={`num lvl-${kpiLevel(k, va)}`}>{fmtKpi(k, va)}</td>
+                <td className={`num lvl-${kpiLevel(k, vb)}`}>{fmtKpi(k, vb)}</td>
+                <td className={`num ${d == null || Math.abs(d) < 0.005 ? "muted" : d > 0 ? "delta-up" : "delta-down"}`}>
+                  {d == null ? "–" : Math.abs(d) < 0.005 ? "same" : `${d > 0 ? "+" : "−"}${k.pct ? `${Math.round(Math.abs(d) * 100)} pts` : Math.abs(d).toFixed(3)}`}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
 
       <table className="t">
         <thead>

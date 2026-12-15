@@ -59,6 +59,7 @@ class Settings:
     # The grader for answer evaluation: a second Claude call per question.
     judge_model: str = _env("JUDGE_MODEL", "claude-opus-5-5")
     judge_effort: str = _env("JUDGE_EFFORT", "low")
+    draft_model: str = _env("DRAFT_MODEL", "claude-sonnet-5-5")  # drafts golden sets
     cors_origins: str = _env("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
 
 

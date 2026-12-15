@@ -78,6 +78,32 @@ def init_schema(conn: psycopg.Connection) -> None:
             summary JSONB NOT NULL,
             rows JSONB NOT NULL
         );
+        ALTER TABLE evals ADD COLUMN IF NOT EXISTS golden_set_id INT;
+        ALTER TABLE evals ADD COLUMN IF NOT EXISTS docs JSONB;
+        ALTER TABLE evals ADD COLUMN IF NOT EXISTS experiment_id INT;
+        ALTER TABLE evals ADD COLUMN IF NOT EXISTS config_name TEXT;
+
+        -- A golden set: questions with expected answers and evidence quotes, for a set of documents.
+        CREATE TABLE IF NOT EXISTS golden_sets (
+            id SERIAL PRIMARY KEY,
+            name TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'upload',      -- builtin | upload | drafted
+            docs JSONB,                                 -- document slugs it was written for
+            questions JSONB NOT NULL,
+            created_at TIMESTAMPTZ DEFAULT now(),
+            updated_at TIMESTAMPTZ DEFAULT now()
+        );
+
+        -- An experiment: documents + golden set + 2-4 named configs, evaluated side by side.
+        CREATE TABLE IF NOT EXISTS experiments (
+            id SERIAL PRIMARY KEY,
+            name TEXT NOT NULL,
+            docs JSONB NOT NULL,
+            golden_set_id INT REFERENCES golden_sets(id) ON DELETE SET NULL,
+            configs JSONB NOT NULL,                     -- [{"name": ..., "config": {...}}]
+            created_at TIMESTAMPTZ DEFAULT now(),
+            updated_at TIMESTAMPTZ DEFAULT now()
+        );
         """
     )
 

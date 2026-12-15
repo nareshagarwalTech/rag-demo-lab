@@ -25,7 +25,10 @@ export type Job<R = unknown> = {
   kind: string;
   label: string;
   status: "running" | "done" | "error";
-  progress: { step?: string; done?: number; total?: number; doc?: string; phase?: string; detail?: string; question?: string };
+  progress: {
+    step?: string; done?: number; total?: number; doc?: string; phase?: string; detail?: string; question?: string;
+    config?: string; config_index?: number; configs?: number;
+  };
   result: R | null;
   error: string | null;
 };
@@ -65,6 +68,26 @@ export type Retrieved = {
   text: string;
   gold: boolean;
   cited: boolean;
+  relevance?: "relevant" | "partial" | "irrelevant" | null;
+};
+
+export type Diagnosis = { level: "good" | "warn" | "bad"; stage: string; text: string };
+
+export type Quality = {
+  scored: boolean;
+  kpis: {
+    citation_coverage: number | null; cited_chunks: number; top_score: number | null; kth_score: number | null; margin: number | null;
+    context_relevance?: number; relevant_chunks?: number; partial_chunks?: number; k?: number;
+    utilization?: number | null; noise_used?: number; claims?: number; unsupported?: number; contradicted?: number;
+    groundedness?: number | null; faithfulness?: number | null; answer_relevance?: number; correctness?: number | null;
+    refused?: boolean; hit?: boolean; gold_rank?: number | null;
+  };
+  diagnosis?: Diagnosis[];
+  passages?: { n: number; relevance: string }[];
+  claims?: { claim: string; status: "supported" | "unsupported" | "contradicted"; passages: number[] }[];
+  verdict?: string;
+  reason?: string;
+  grader?: { model: string; cost_usd: number; ms: number };
 };
 
 export type Citation = {
@@ -94,9 +117,11 @@ export type AskResult = {
   docs: string[] | null;
   golden: { id: string; tags: string[]; expected_answer: string } | null;
   gold:
-    | { id: string; chunk_ids: number[]; ranks: Record<string, number>; best_rank: number | null; in_top_k: boolean; first_rank_in_top_k: number | null; unanswerable?: undefined }
-    | { id: string; unanswerable: true }
+    | { id: string; chunk_ids: number[]; ranks: Record<string, number>; best_rank: number | null; in_top_k: boolean; first_rank_in_top_k: number | null; unanswerable?: undefined; no_evidence?: undefined }
+    | { id: string; unanswerable: true; no_evidence?: undefined }
+    | { id: string; no_evidence: true; unanswerable?: undefined }
     | null;
+  quality: Quality;
 };
 
 export type GoldenQ = {
@@ -117,6 +142,9 @@ export type RetrievalRow = {
   first_rank: number | null;
   rr: number;
   best_rank: number | null;
+  precision?: number;
+  top_score?: number | null;
+  margin?: number | null;
   top: { rank: number; doc: string; heading: string; score: number; gold: boolean }[];
 };
 
@@ -141,9 +169,16 @@ export type AnswerRow = {
   latency_ms: number;
   trace_id: string;
   phoenix_url: string;
+  context_relevance?: number | null;
+  utilization?: number | null;
+  groundedness?: number | null;
+  faithfulness?: number | null;
+  answer_relevance?: number | null;
+  citation_coverage?: number | null;
+  diagnosis?: Diagnosis[];
 };
 
-export type TagSummary = Record<string, { n: number } & Record<string, number>>;
+export type TagSummary = Record<string, { n: number } & Record<string, number | null>>;
 
 export type EvalResult<R> = {
   kind: "retrieval" | "answers";
@@ -167,3 +202,68 @@ export type EvalListItem = {
   totals: EvalResult<unknown>["totals"] | null;
   index_key: string;
 };
+
+// ---------------------------------------------------------------- golden sets and experiments
+
+export type Evidence = { doc: string | null; quote: string };
+
+export type GoldenQuestion = {
+  id: string;
+  question: string;
+  expected_answer: string;
+  tags: string[];
+  answerable: boolean;
+  evidence: Evidence[];
+};
+
+export type EvidenceCheck = { id: string; ok: boolean; evidence: { quote: string; found_in: string | null }[] };
+
+export type GoldenSetSummary = {
+  id: number;
+  name: string;
+  source: "builtin" | "upload" | "drafted";
+  docs: string[] | null;
+  n: number;
+  n_answerable: number;
+  n_with_evidence: number;
+  created_at: string;
+};
+
+export type GoldenSet = {
+  id: number;
+  name: string;
+  source: "builtin" | "upload" | "drafted";
+  docs: string[] | null;
+  questions: GoldenQuestion[];
+  checks: EvidenceCheck[];
+};
+
+export type DraftResult = {
+  questions: GoldenQuestion[];
+  checks: EvidenceCheck[];
+  model: string;
+  cost_usd: number;
+  truncated_docs: string[];
+  chars_per_doc: number;
+};
+
+export type NamedConfig = { name: string; config: Config };
+
+export type ExpConfig = NamedConfig & {
+  index_key: string;
+  index: IndexStatus;
+  retrieval?: EvalResult<RetrievalRow> & { stale: boolean; chunks?: number; skipped_no_evidence?: number };
+  answers?: EvalResult<AnswerRow> & { stale: boolean };
+};
+
+export type Experiment = {
+  id: number;
+  name: string;
+  docs: string[];
+  golden_set_id: number | null;
+  configs: ExpConfig[];
+  created_at: string;
+  updated_at: string;
+};
+
+export type ExperimentSummary = Omit<Experiment, "configs"> & { configs: NamedConfig[] };

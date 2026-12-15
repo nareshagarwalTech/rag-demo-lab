@@ -9,7 +9,8 @@ import re
 
 import anthropic
 import httpx
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -21,7 +22,7 @@ from .pipeline import IndexNotReady, ask, ensure_index, index_status, setup
 from .stages import MarkdownParser, make_chunker
 from .store import connect, upsert_document
 
-app = FastAPI(title="RAG demo lab", version="0.2.0")
+app = FastAPI(title="RAG demo lab", version="0.3.0")
 app.add_middleware(CORSMiddleware, allow_origins=SETTINGS.cors_origins.split(","),
                    allow_methods=["*"], allow_headers=["*"])
 
@@ -42,7 +43,7 @@ class ConfigIn(BaseModel):
     effort: str | None = None
 
     def to_config(self) -> RunConfig:
-        cfg = DEFAULT_CONFIG.with_overrides(**self.model_dump())
+        cfg = DEFAULT_CONFIG.with_overrides(**self.model_dump(include=set(ConfigIn.model_fields)))
         if cfg.chunk_chars < 100 or cfg.chunk_overlap < 0 or cfg.chunk_overlap >= cfg.chunk_chars:
             raise HTTPException(400, "chunk size must be at least 100 and overlap smaller than the size")
         if not 1 <= cfg.top_k <= 50:
@@ -56,11 +57,19 @@ class ConfigIn(BaseModel):
         return cfg
 
 
+class ScopedConfig(ConfigIn):
+    """A config plus the documents it applies to (None: all documents)."""
+    docs: list[str] | None = None
+
+
 class AskRequest(BaseModel):
     question: str
     config: ConfigIn | None = None
     docs: list[str] | None = None  # limit retrieval to these document slugs
     golden_id: str | None = None
+    golden_set_id: int | None = None  # default: the built-in handbook set
+    score: bool = True  # quality scorecard: one extra Claude call (the grader)
+    judge_model: str | None = None
     # legacy flat fields, kept for scripts/ask.sh
     top_k: int | None = None
     model: str | None = None
@@ -196,14 +205,14 @@ def list_indexes():
 
 
 @app.post("/indexes/status")
-def index_status_route(cfg: ConfigIn):
-    return index_status(connect(), cfg.to_config())
+def index_status_route(cfg: ScopedConfig):
+    return index_status(connect(), cfg.to_config(), cfg.docs or None)
 
 
 @app.post("/indexes")
-def build_index(cfg: ConfigIn):
-    c = cfg.to_config()
-    return jobs.start("index", lambda p: ensure_index(c, p), label=c.index_key)
+def build_index(cfg: ScopedConfig):
+    c, docs = cfg.to_config(), cfg.docs or None
+    return jobs.start("index", lambda p: ensure_index(c, p, docs), label=c.index_key)
 
 
 @app.delete("/indexes/{key:path}")
@@ -234,7 +243,11 @@ def _claude_errors(fn):
 def ask_route(req: AskRequest):
     cfg_in = req.config or ConfigIn(top_k=req.top_k, model=req.model, effort=req.effort)
     cfg = cfg_in.to_config()
-    return _claude_errors(lambda: ask(req.question, cfg, req.docs or None, req.golden_id))
+    if req.judge_model and req.judge_model not in PRICES:
+        raise HTTPException(400, f"unknown judge model {req.judge_model}")
+    return _claude_errors(lambda: ask(req.question, cfg, req.docs or None, req.golden_id,
+                                      golden_set_id=req.golden_set_id, score=req.score,
+                                      judge_model=req.judge_model))
 
 
 @app.post("/ingest")
@@ -243,64 +256,336 @@ def ingest_route(chunker: str | None = None):
     return ensure_index(ConfigIn(chunker=chunker).to_config())
 
 
-# ---------------------------------------------------------------- golden set and evals
+# ---------------------------------------------------------------- golden sets
+
+class GoldenSetIn(BaseModel):
+    name: str
+    docs: list[str] | None = None
+    questions: list[dict]
+    source: str = "upload"
+
+
+def _golden_or_404(conn, set_id: int | None) -> dict:
+    gs = golden.get(conn, set_id)
+    if not gs:
+        raise HTTPException(404, "no such golden set")
+    return gs
+
 
 @app.get("/golden")
-def golden_set():
+def golden_questions(set_id: int | None = None):
+    """The questions of one set (default: the built-in handbook set), for the Ask picker."""
+    gs = _golden_or_404(connect(), set_id)
     return [{"id": g["id"], "question": g["question"], "tags": g["tags"],
-             "expected_answer": g["expected_answer"], "answerable": bool(g["evidence"]),
-             "evidence_docs": sorted({e["doc"] for e in g["evidence"]})} for g in golden.load()]
+             "expected_answer": g["expected_answer"], "answerable": g["answerable"],
+             "evidence_docs": sorted({e["doc"] for e in g["evidence"] if e.get("doc")})}
+            for g in gs["questions"]]
 
 
-def _save_eval(res: dict) -> dict:
+@app.get("/golden-sets")
+def list_golden_sets():
+    return golden.list_sets(connect())
+
+
+@app.get("/golden-sets/template.csv", response_class=PlainTextResponse)
+def golden_template():
+    return PlainTextResponse(golden.TEMPLATE_CSV, media_type="text/csv",
+                             headers={"Content-Disposition": 'attachment; filename="golden-set-template.csv"'})
+
+
+@app.get("/golden-sets/{set_id}")
+def get_golden_set(set_id: int, docs: str | None = None):
+    """The set with an evidence check: is each quote found in the documents (comma-separated
+    slugs in `docs`, default the set's own documents)?"""
+    conn = connect()
+    gs = _golden_or_404(conn, set_id)
+    scope = [d for d in docs.split(",") if d] if docs else gs["docs"]
+    return {**gs, "checks": golden.check_evidence(conn, gs["questions"], scope)}
+
+
+def _save_set(conn, body: GoldenSetIn, set_id: int | None = None) -> dict:
+    try:
+        qs = golden.clean_questions(body.questions)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not qs:
+        raise HTTPException(400, "a golden set needs at least one question")
+    name = body.name.strip() or "Untitled golden set"
+    if set_id is None:
+        set_id = conn.execute(
+            "INSERT INTO golden_sets (name, source, docs, questions) VALUES (%s,%s,%s,%s) RETURNING id",
+            (name, body.source if body.source in ("upload", "drafted") else "upload",
+             json.dumps(body.docs), json.dumps(qs))).fetchone()[0]
+    else:
+        conn.execute("UPDATE golden_sets SET name=%s, docs=%s, questions=%s, updated_at=now() WHERE id=%s",
+                     (name, json.dumps(body.docs), json.dumps(qs), set_id))
+    return get_golden_set(set_id)
+
+
+@app.post("/golden-sets")
+def create_golden_set(body: GoldenSetIn):
+    return _save_set(connect(), body)
+
+
+@app.put("/golden-sets/{set_id}")
+def update_golden_set(set_id: int, body: GoldenSetIn):
+    conn = connect()
+    if _golden_or_404(conn, set_id)["source"] == "builtin":
+        raise HTTPException(400, "the built-in set is read-only: save a copy instead")
+    return _save_set(conn, body, set_id)
+
+
+@app.delete("/golden-sets/{set_id}")
+def delete_golden_set(set_id: int):
+    conn = connect()
+    if _golden_or_404(conn, set_id)["source"] == "builtin":
+        raise HTTPException(400, "the built-in set can't be deleted")
+    conn.execute("DELETE FROM golden_sets WHERE id=%s", (set_id,))
+    return {"deleted": set_id}
+
+
+@app.post("/golden-sets/upload")
+async def upload_golden_set(file: UploadFile = File(...), name: str = Form(""), docs: str = Form("")):
+    """CSV (see the template) or JSONL. `docs`: comma-separated slugs the set is for."""
+    data = await file.read()
+    try:
+        qs = golden.parse_upload(file.filename or "", data)
+    except (ValueError, json.JSONDecodeError) as e:
+        raise HTTPException(400, f"couldn't read {file.filename}: {e}")
+    scope = [d for d in docs.split(",") if d] or None
+    stem = re.sub(r"\.(csv|jsonl|json)$", "", file.filename or "", flags=re.I)
+    return _save_set(connect(), GoldenSetIn(name=name or stem or "Uploaded set", docs=scope,
+                                            questions=qs, source="upload"))
+
+
+class DraftIn(BaseModel):
+    docs: list[str]
+    n: int = 20
+    model: str | None = None
+
+
+@app.post("/golden-sets/draft")
+def draft_golden_set(body: DraftIn):
+    """Claude drafts questions from the documents (a job). Nothing is saved: the UI shows the
+    draft for review and saves it with POST /golden-sets."""
+    if not 3 <= body.n <= 40:
+        raise HTTPException(400, "ask for between 3 and 40 questions")
+    if body.model and body.model not in PRICES:
+        raise HTTPException(400, f"unknown model {body.model}")
+
+    def work(p):
+        p({"step": "draft", "detail": f"Claude is reading {len(body.docs)} document(s)"})
+        return golden.draft(connect(), body.docs, body.n, body.model)
+
+    return jobs.start("draft_golden", lambda p: _claude_errors(lambda: work(p)), label=f"{body.n} questions")
+
+
+# ---------------------------------------------------------------- evals
+
+def _save_eval(res: dict, experiment_id: int | None = None, config_name: str | None = None) -> dict:
     row = connect().execute(
-        "INSERT INTO evals (kind, config, summary, rows) VALUES (%s,%s,%s,%s) RETURNING id, created_at",
+        """INSERT INTO evals (kind, config, summary, rows, golden_set_id, docs, experiment_id, config_name)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id, created_at""",
         (res["kind"], json.dumps(res["config"]),
          json.dumps({k: v for k, v in res.items() if k not in ("rows",)}, default=str),
-         json.dumps(res["rows"]))).fetchone()
-    return {**res, "eval_id": row[0], "created_at": row[1].isoformat()}
+         json.dumps(res["rows"]), res.get("golden_set_id"), json.dumps(res.get("docs")),
+         experiment_id, config_name)).fetchone()
+    return {**res, "eval_id": row[0], "created_at": row[1].isoformat(), "config_name": config_name}
+
+
+def _eval_scope(conn, golden_set_id: int | None, docs: list[str] | None):
+    gs = _golden_or_404(conn, golden_set_id)
+    return gs, (docs or gs["docs"] or None)
 
 
 @app.post("/eval/retrieval")
-def eval_retrieval_route(cfg: ConfigIn):
+def eval_retrieval_route(cfg: ScopedConfig, golden_set_id: int | None = None):
     c = cfg.to_config()
+    gs, docs = _eval_scope(connect(), golden_set_id, cfg.docs)
 
     def work(p):
-        ensure_index(c, lambda x: p({**x, "phase": "build index"}))
-        return _save_eval(retrieval_eval(c, p))
+        ensure_index(c, lambda x: p({**x, "phase": "build index"}), docs)
+        return _save_eval(retrieval_eval(c, gs, docs, p))
 
     return jobs.start("eval_retrieval", work, label=c.index_key)
 
 
 @app.post("/eval/answers")
-def eval_answers_route(cfg: ConfigIn, judge_model: str | None = None):
+def eval_answers_route(cfg: ScopedConfig, judge_model: str | None = None, golden_set_id: int | None = None):
     c = cfg.to_config()
     if judge_model and judge_model not in PRICES:
         raise HTTPException(422, f"unknown judge model {judge_model}")
+    gs, docs = _eval_scope(connect(), golden_set_id, cfg.docs)
 
     def work(p):
-        ensure_index(c, lambda x: p({**x, "phase": "build index"}))
-        return _save_eval(answer_eval(c, p, judge_model=judge_model))
+        ensure_index(c, lambda x: p({**x, "phase": "build index"}), docs)
+        return _save_eval(answer_eval(c, gs, docs, p, judge_model=judge_model))
 
     return jobs.start("eval_answers", work, label=f"{c.index_key} · {c.model}")
 
 
 @app.get("/evals")
 def list_evals(limit: int = 30):
-    rows = connect().execute("""SELECT id, created_at, kind, config, summary FROM evals
-                                ORDER BY id DESC LIMIT %s""", (limit,)).fetchall()
+    rows = connect().execute("""SELECT id, created_at, kind, config, summary, golden_set_id, experiment_id,
+                                       config_name FROM evals ORDER BY id DESC LIMIT %s""", (limit,)).fetchall()
     return [{"id": r[0], "created_at": r[1], "kind": r[2], "config": r[3],
              "summary": r[4].get("summary"), "totals": r[4].get("totals"),
-             "index_key": r[4].get("index_key")} for r in rows]
+             "index_key": r[4].get("index_key"), "golden_set_id": r[5], "experiment_id": r[6],
+             "config_name": r[7]} for r in rows]
 
 
 @app.get("/evals/{eval_id}")
 def get_eval(eval_id: int):
-    r = connect().execute("SELECT id, created_at, kind, summary, rows FROM evals WHERE id=%s",
+    r = connect().execute("SELECT id, created_at, kind, summary, rows, config_name FROM evals WHERE id=%s",
                           (eval_id,)).fetchone()
     if not r:
         raise HTTPException(404, "no such eval")
-    return {**r[3], "eval_id": r[0], "created_at": r[1].isoformat(), "rows": r[4]}
+    return {**r[3], "eval_id": r[0], "created_at": r[1].isoformat(), "rows": r[4], "config_name": r[5]}
+
+
+# ---------------------------------------------------------------- experiments
+
+class NamedConfig(BaseModel):
+    name: str
+    config: ConfigIn
+
+
+class ExperimentIn(BaseModel):
+    name: str
+    docs: list[str]
+    golden_set_id: int | None = None
+    configs: list[NamedConfig]
+
+
+def _check_experiment(conn, body: ExperimentIn) -> list[dict]:
+    if not body.docs:
+        raise HTTPException(400, "pick at least one document")
+    if not 1 <= len(body.configs) <= 4:
+        raise HTTPException(400, "an experiment has 1 to 4 configs")
+    names = [c.name.strip() for c in body.configs]
+    if any(not n for n in names) or len(set(names)) != len(names):
+        raise HTTPException(400, "every config needs a unique name")
+    if body.golden_set_id is not None:
+        _golden_or_404(conn, body.golden_set_id)
+    return [{"name": n, "config": c.config.to_config().as_dict()} for n, c in zip(names, body.configs)]
+
+
+_EXP_COLS = "id, name, docs, golden_set_id, configs, created_at, updated_at"
+
+
+def _exp_row(r) -> dict:
+    return {"id": r[0], "name": r[1], "docs": r[2], "golden_set_id": r[3], "configs": r[4],
+            "created_at": r[5].isoformat(), "updated_at": r[6].isoformat()}
+
+
+def _exp_or_404(conn, exp_id: int) -> dict:
+    r = conn.execute(f"SELECT {_EXP_COLS} FROM experiments WHERE id=%s", (exp_id,)).fetchone()
+    if not r:
+        raise HTTPException(404, "no such experiment")
+    return _exp_row(r)
+
+
+def _run_config(nc: dict) -> RunConfig:
+    return ConfigIn(**nc["config"]).to_config()
+
+
+@app.get("/experiments")
+def list_experiments():
+    rows = connect().execute(f"SELECT {_EXP_COLS} FROM experiments ORDER BY updated_at DESC").fetchall()
+    return [_exp_row(r) for r in rows]
+
+
+@app.post("/experiments")
+def create_experiment(body: ExperimentIn):
+    conn = connect()
+    configs = _check_experiment(conn, body)
+    eid = conn.execute("""INSERT INTO experiments (name, docs, golden_set_id, configs)
+                          VALUES (%s,%s,%s,%s) RETURNING id""",
+                       (body.name.strip() or "Untitled experiment", json.dumps(body.docs),
+                        body.golden_set_id, json.dumps(configs))).fetchone()[0]
+    return get_experiment(eid)
+
+
+@app.put("/experiments/{exp_id}")
+def update_experiment(exp_id: int, body: ExperimentIn):
+    conn = connect()
+    _exp_or_404(conn, exp_id)
+    configs = _check_experiment(conn, body)
+    conn.execute("""UPDATE experiments SET name=%s, docs=%s, golden_set_id=%s, configs=%s, updated_at=now()
+                    WHERE id=%s""", (body.name.strip() or "Untitled experiment", json.dumps(body.docs),
+                                     body.golden_set_id, json.dumps(configs), exp_id))
+    return get_experiment(exp_id)
+
+
+@app.delete("/experiments/{exp_id}")
+def delete_experiment(exp_id: int):
+    connect().execute("DELETE FROM experiments WHERE id=%s", (exp_id,))
+    return {"deleted": exp_id}
+
+
+@app.get("/experiments/{exp_id}")
+def get_experiment(exp_id: int):
+    """The experiment, each config's index status over its documents, and the latest retrieval
+    and answer evaluations per config. An eval run with other settings than the config has now
+    is returned with stale=true."""
+    conn = connect()
+    exp = _exp_or_404(conn, exp_id)
+    out = []
+    for nc in exp["configs"]:
+        cfg = _run_config(nc)
+        res = {}
+        for kind in ("retrieval", "answers"):
+            r = conn.execute(
+                """SELECT id, created_at, summary, rows, config, golden_set_id, docs FROM evals
+                   WHERE experiment_id=%s AND config_name=%s AND kind=%s ORDER BY id DESC LIMIT 1""",
+                (exp_id, nc["name"], kind)).fetchone()
+            if r:
+                stale = (r[4] != cfg.as_dict() or r[5] != exp["golden_set_id"]
+                         or sorted(r[6] or []) != sorted(exp["docs"]))
+                res[kind] = {**r[2], "eval_id": r[0], "created_at": r[1].isoformat(), "rows": r[3],
+                             "stale": stale}
+        out.append({**nc, "index_key": cfg.index_key, "index": index_status(conn, cfg, exp["docs"]), **res})
+    return {**exp, "configs": out}
+
+
+class RunIn(BaseModel):
+    kind: str  # load | retrieval | answers
+    judge_model: str | None = None
+    only: list[str] | None = None  # config names; default all
+
+
+@app.post("/experiments/{exp_id}/run")
+def run_experiment(exp_id: int, body: RunIn):
+    """Build each config's index over the experiment's documents, then (optionally) evaluate it.
+    Configs run one after another; progress names the config being worked on."""
+    conn = connect()
+    exp = _exp_or_404(conn, exp_id)
+    if body.kind not in ("load", "retrieval", "answers"):
+        raise HTTPException(400, "kind is load, retrieval or answers")
+    if body.judge_model and body.judge_model not in PRICES:
+        raise HTTPException(400, f"unknown judge model {body.judge_model}")
+    gs = _golden_or_404(conn, exp["golden_set_id"]) if body.kind != "load" else None
+    configs = [nc for nc in exp["configs"] if not body.only or nc["name"] in body.only]
+    docs = exp["docs"]
+
+    def work(p):
+        done = []
+        for i, nc in enumerate(configs):
+            cfg = _run_config(nc)
+            base = {"config": nc["name"], "config_index": i, "configs": len(configs)}
+            ensure_index(cfg, lambda x: p({**x, **base, "phase": "load"}), docs)
+            if body.kind == "retrieval":
+                res = retrieval_eval(cfg, gs, docs, lambda x: p({**x, **base, "phase": "retrieval"}))
+                done.append(_save_eval(res, exp_id, nc["name"])["eval_id"])
+            elif body.kind == "answers":
+                res = answer_eval(cfg, gs, docs, lambda x: p({**x, **base, "phase": "answers"}),
+                                  judge_model=body.judge_model)
+                done.append(_save_eval(res, exp_id, nc["name"])["eval_id"])
+            p({**base, "phase": "done", "step": "done"})
+        return {"experiment_id": exp_id, "kind": body.kind, "eval_ids": done}
+
+    return jobs.start(f"experiment_{body.kind}", lambda p: _claude_errors(lambda: work(p)),
+                      label=f"{exp['name']} · {body.kind}")
 
 
 @app.get("/jobs/{jid}")

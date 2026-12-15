@@ -1,9 +1,13 @@
 "use client";
-import type { AskResult, GoldenQ, Slot } from "@/lib/types";
+import { shortModel } from "@/lib/api";
+import type { AskResult, GoldenQ, GoldenSetSummary, Options, Slot } from "@/lib/types";
+import { KpiGuide } from "./QualityCard";
 import DiffPanel from "./DiffPanel";
 import RunResult from "./RunResult";
 
 export type AskState = {
+  score: boolean;
+  judge: string;
   question: string;
   goldenId: string | null;
   running: boolean;
@@ -20,17 +24,27 @@ type Props = {
   scope: string[];
   onClearScope: () => void;
   onRun: () => void;
+  goldenSets: GoldenSetSummary[];
+  goldenSetId: number | null;
+  onGoldenSet: (id: number | null) => void;
+  options: Options;
 };
 
-export default function AskTab({ state, setState, golden, compare, scope, onClearScope, onRun }: Props) {
+export default function AskTab({ state, setState, golden, compare, scope, onClearScope, onRun, goldenSets, goldenSetId, onGoldenSet, options }: Props) {
   const { results, errors } = state;
-  const tags = Array.from(new Set(golden.map((g) => g.tags[0])));
+  const tags = Array.from(new Set(golden.map((g) => g.tags[0] || "untagged")));
   const slots: Slot[] = compare ? ["A", "B"] : ["A"];
   return (
     <div className="col" style={{ gap: 16 }}>
       <div className="card card-pad col" style={{ gap: 10 }}>
         <div className="row">
           <h2 className="grow">Ask</h2>
+          <select style={{ width: 230 }} value={goldenSetId ?? ""} title="Which golden set marks the expected passage"
+            onChange={(e) => onGoldenSet(e.target.value ? Number(e.target.value) : null)}>
+            {goldenSets.map((g) => (
+              <option key={g.id} value={g.source === "builtin" ? "" : g.id}>{g.name}</option>
+            ))}
+          </select>
           <select
             style={{ width: 360 }}
             value={state.goldenId || ""}
@@ -42,7 +56,7 @@ export default function AskTab({ state, setState, golden, compare, scope, onClea
             <option value="">Pick a golden-set question…</option>
             {tags.map((t) => (
               <optgroup key={t} label={t}>
-                {golden.filter((g) => g.tags[0] === t).map((g) => (
+                {golden.filter((g) => (g.tags[0] || "untagged") === t).map((g) => (
                   <option key={g.id} value={g.id}>{g.id} · {g.question.slice(0, 70)}</option>
                 ))}
               </optgroup>
@@ -70,6 +84,13 @@ export default function AskTab({ state, setState, golden, compare, scope, onClea
             <span className="pill">Searching all documents</span>
           )}
           {state.goldenId && <span className="pill good">golden {state.goldenId}: the expected passage will be marked</span>}
+          <label className="row small" title="One extra Claude call per config labels each chunk and claim, adding the graded KPIs">
+            <input type="checkbox" style={{ width: "auto" }} checked={state.score} onChange={(e) => setState({ ...state, score: e.target.checked })} />
+            Score quality with
+          </label>
+          <select style={{ width: 110 }} value={state.judge} disabled={!state.score} onChange={(e) => setState({ ...state, judge: e.target.value })}>
+            {options.models.map((m) => <option key={m.id} value={m.id}>{shortModel(m.id)}</option>)}
+          </select>
           <span className="grow" />
           {state.running && <span className="small muted row"><span className="spinner" /> {state.phase}</span>}
           <button className="btn primary" disabled={state.running || !state.question.trim()} onClick={onRun}>
@@ -89,6 +110,8 @@ export default function AskTab({ state, setState, golden, compare, scope, onClea
       <div className={`results ${compare ? "two" : ""}`}>
         {slots.map((s) => results[s] && <RunResult key={s} slot={s} r={results[s]!} />)}
       </div>
+
+      <KpiGuide />
 
       {!results.A && !state.running && (
         <div className="note">

@@ -21,24 +21,24 @@ type Props = {
   onIndexChange?: () => void;
 };
 
-const pct = (x: number | undefined) => (x == null ? "–" : `${Math.round(x * 100)}%`);
-const num = (x: number | undefined, d = 2) => (x == null ? "–" : x.toFixed(d));
+const pct = (x: number | null | undefined) => (x == null ? "–" : `${Math.round(x * 100)}%`);
+const num = (x: number | null | undefined, d = 2) => (x == null ? "–" : x.toFixed(d));
 
-function DeltaCell({ a, b, fmt = pct }: { a?: number; b?: number; fmt?: (x: number) => string }) {
+function DeltaCell({ a, b, fmt = pct }: { a?: number | null; b?: number | null; fmt?: (x: number) => string }) {
   if (a == null || b == null) return <td className="num">–</td>;
   const d = b - a;
   if (Math.abs(d) < 0.0005) return <td className="num muted">0</td>;
   return <td className={`num ${d > 0 ? "delta-up" : "delta-down"}`}>{d > 0 ? "+" : "−"}{fmt(Math.abs(d))}</td>;
 }
 
-function retrievalCell(r?: RetrievalRow) {
+export function retrievalCell(r?: RetrievalRow) {
   if (!r) return <div className="qcell na">–</div>;
   if (r.hit) return <div className={`qcell ${r.first_rank === 1 ? "hit1" : "hit"}`} title={`expected passage at rank ${r.first_rank}`}>#{r.first_rank}</div>;
   if (r.recall > 0) return <div className="qcell partial" title={`${Math.round(r.recall * 100)}% of the evidence found; first at rank ${r.first_rank}`}>½ #{r.first_rank}</div>;
   return <div className="qcell miss" title={`not in the top k; best evidence chunk ranked ${r.best_rank}`}>miss · {r.best_rank ?? "?"}</div>;
 }
 
-function failureLabel(r: AnswerRow) {
+export function failureLabel(r: AnswerRow) {
   if (!r.answerable) return r.refused ? "" : "answered an unanswerable question";
   if (r.verdict === "correct") return "";
   if (r.refused) return r.gold_in_top_k ? "refused although the passage was there" : "refused: passage not retrieved";
@@ -47,7 +47,7 @@ function failureLabel(r: AnswerRow) {
   return "generation: passage retrieved but answer wrong";
 }
 
-function answerCell(r?: AnswerRow) {
+export function answerCell(r?: AnswerRow) {
   if (!r) return <div className="qcell na">–</div>;
   const cls = r.verdict === "correct" ? "hit" : r.verdict === "partial" ? "partial" : "miss";
   return (

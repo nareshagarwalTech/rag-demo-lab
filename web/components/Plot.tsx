@@ -36,3 +36,13 @@ export const slotColor = (slot: "A" | "B") => {
   if (typeof window === "undefined") return slot === "A" ? "#2563c9" : "#c2560c";
   return getComputedStyle(document.documentElement).getPropertyValue(slot === "A" ? "--a" : "--b").trim();
 };
+
+const CFG_VARS = ["--a", "--b", "--c", "--d"];
+const CFG_FALLBACK = ["#2563c9", "#c2560c", "#0f8a7e", "#8045c9"];
+export const CFG_LETTERS = ["A", "B", "C", "D"] as const;
+
+/** Colour of the i-th config in an experiment (A, B, C, D), following the theme. */
+export const cfgColor = (i: number) => {
+  if (typeof window === "undefined") return CFG_FALLBACK[i % 4];
+  return getComputedStyle(document.documentElement).getPropertyValue(CFG_VARS[i % 4]).trim() || CFG_FALLBACK[i % 4];
+};

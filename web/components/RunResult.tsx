@@ -2,6 +2,7 @@
 import { Fragment, useState } from "react";
 import { fmtMs, fmtUsd, shortModel } from "@/lib/api";
 import type { AskResult, Citation, Slot } from "@/lib/types";
+import QualityCard from "./QualityCard";
 
 /** Light Markdown: paragraphs, bullet lists, **bold**, and [n] citation markers as pills. */
 function AnswerText({ text, citations }: { text: string; citations: Citation[] }) {
@@ -54,6 +55,8 @@ function GoldLine({ r }: { r: AskResult }) {
         {g.id}: the handbook doesn't cover this. {r.refused ? "Claude correctly said it didn't know." : "Claude answered anyway: check for invented facts."}
       </div>
     );
+  if (g.no_evidence)
+    return <div className="goldline neutral">{g.id}: this golden question has no evidence quote, so retrieval can&apos;t be checked against it.</div>;
   const k = r.config.top_k;
   if (g.in_top_k)
     return (
@@ -114,6 +117,8 @@ export default function RunResult({ slot, r }: { slot: Slot; r: AskResult }) {
 
       <GoldLine r={r} />
 
+      <QualityCard r={r} />
+
       <div>
         <h4 style={{ marginBottom: 6 }}>Answer</h4>
         <AnswerText text={r.answer} citations={r.citations} />
@@ -136,6 +141,10 @@ export default function RunResult({ slot, r }: { slot: Slot; r: AskResult }) {
               <span className="grow ellipsis small" title={`${h.title} › ${h.heading}`}>
                 <b>{h.title}</b> <span className="muted">› {h.heading || "(top of page)"}</span>
               </span>
+              {h.relevance && (
+                <span className={`pill ${h.relevance === "relevant" ? "good" : h.relevance === "partial" ? "warn" : "bad"}`}
+                  title="Grader's label for this chunk">{h.relevance}</span>
+              )}
               {h.gold && <span className="pill good">expected</span>}
               {h.cited && <span className="pill a">cited</span>}
             </div>

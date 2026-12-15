@@ -31,7 +31,8 @@ def start(kind: str, fn: Callable[[Callable[[dict], None]], Any], label: str = "
             job["status"] = "done"
         except Exception as e:  # surfaced to the UI as the job's error
             job["status"] = "error"
-            job["error"] = f"{type(e).__name__}: {e}"
+            detail = getattr(e, "detail", None)  # HTTPException raised inside a job
+            job["error"] = str(detail) if detail else f"{type(e).__name__}: {e}"
             traceback.print_exc()
         finally:
             job["finished"] = time.time()

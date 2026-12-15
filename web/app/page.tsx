@@ -4,10 +4,11 @@ import AskTab, { type AskState } from "@/components/AskTab";
 import ConfigCard from "@/components/ConfigCard";
 import DocumentsTab from "@/components/DocumentsTab";
 import EvalTab, { type EvalState } from "@/components/EvalTab";
+import ExperimentTab from "@/components/experiment/ExperimentTab";
 import { api, ensureIndex, PHOENIX } from "@/lib/api";
-import type { AskResult, Config, Doc, GoldenQ, Job, Options, Slot } from "@/lib/types";
+import type { AskResult, Config, Doc, GoldenQ, GoldenSetSummary, Job, Options, Slot } from "@/lib/types";
 
-type Tab = "ask" | "documents" | "evaluate";
+type Tab = "experiment" | "ask" | "documents" | "evaluate";
 type Build = { job: Job | null; error: string | null };
 
 const pick = (d: Options["defaults"]): Config => ({
@@ -16,7 +17,7 @@ const pick = (d: Options["defaults"]): Config => ({
 });
 
 export default function Home() {
-  const [tab, setTab] = useState<Tab>("ask");
+  const [tab, setTab] = useState<Tab>("experiment");
   const [theme, setTheme] = useState("light");
   const [options, setOptions] = useState<Options | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
@@ -28,11 +29,14 @@ export default function Home() {
   const [indexTick, setIndexTick] = useState(0); // bumped when a run or eval may have built an index
   const [scope, setScope] = useState<string[]>([]);
   const [golden, setGolden] = useState<GoldenQ[]>([]);
-  const [ask, setAsk] = useState<AskState>({ question: "", goldenId: null, running: false, phase: "", results: {}, errors: {} });
+  const [goldenSets, setGoldenSets] = useState<GoldenSetSummary[]>([]);
+  const [goldenSetId, setGoldenSetId] = useState<number | null>(null);
+  const [ask, setAsk] = useState<AskState>({ score: true, judge: "claude-sonnet-5-5", question: "", goldenId: null, running: false, phase: "", results: {}, errors: {} });
   const [evals, setEvals] = useState<EvalState>({ retrieval: {}, answers: {} });
 
   useEffect(() => {
     setTheme(document.documentElement.dataset.theme || "light");
+    api.goldenSets().then(setGoldenSets).catch(() => {});
     Promise.all([api.options(), api.golden()])
       .then(([o, g]) => {
         setOptions(o);
@@ -43,10 +47,17 @@ export default function Home() {
       .catch((e) => setFatal((e as Error).message));
   }, []);
 
-  const reloadDocs = useCallback(() => {
-    api.documents().then((d) => { setDocs(d); setDocsVersion((v) => v + 1); }).catch(() => {});
-  }, []);
+  const reloadDocs = useCallback(
+    () => api.documents().then((d) => { setDocs(d); setDocsVersion((v) => v + 1); return d; }).catch(() => [] as Doc[]),
+    [],
+  );
   useEffect(() => { reloadDocs(); }, [reloadDocs]);
+
+  const pickGoldenSet = (id: number | null) => {
+    setGoldenSetId(id);
+    setAsk((a) => ({ ...a, goldenId: null }));
+    api.golden(id).then(setGolden).catch(() => setGolden([]));
+  };
 
   const toggleTheme = () => {
     const t = theme === "dark" ? "light" : "dark";
@@ -90,7 +101,7 @@ export default function Home() {
       }
     }
     setAsk({ ...base, phase: compare ? "Running A and B" : "Running" });
-    const out = await Promise.allSettled(slots.map((s) => api.ask(ask.question, configs[s], scope, ask.goldenId)));
+    const out = await Promise.allSettled(slots.map((s) => api.ask(ask.question, configs[s], scope, ask.goldenId, goldenSetId, ask.score, ask.judge)));
     const results: Partial<Record<Slot, AskResult>> = {};
     const errors: Partial<Record<Slot, string>> = {};
     out.forEach((r, i) => {
@@ -113,13 +124,14 @@ export default function Home() {
     return <div style={{ padding: 40 }} className="row muted"><span className="spinner" /> Loading the lab…</div>;
 
   return (
-    <div className="shell">
+    <div className={`shell ${tab === "experiment" ? "no-side" : ""}`}>
       <header className="topbar">
         <div className="brand"><span className="dot" /> RAG Lab</div>
         <nav className="tabs">
-          {(["ask", "documents", "evaluate"] as Tab[]).map((t) => (
-            <button key={t} className={`tab ${tab === t ? "active" : ""}`} onClick={() => setTab(t)}>
-              {t === "ask" ? "Ask" : t === "documents" ? `Documents (${docs.length})` : "Evaluate"}
+          {(["experiment", "ask", "documents", "evaluate"] as Tab[]).map((t) => (
+            <button key={t} className={`tab ${tab === t ? "active" : ""}`}
+              onClick={() => { setTab(t); if (t === "ask") api.goldenSets().then(setGoldenSets).catch(() => {}); }}>
+              {t === "experiment" ? "Experiment" : t === "ask" ? "Ask (A vs B)" : t === "documents" ? `Documents (${docs.length})` : "Evaluate (A vs B)"}
             </button>
           ))}
         </nav>
@@ -165,8 +177,10 @@ export default function Home() {
       </aside>
 
       <main className="main">
+        {tab === "experiment" && <ExperimentTab options={options} docs={docs} reloadDocs={reloadDocs} theme={theme} />}
         {tab === "ask" && (
           <AskTab state={ask} setState={setAsk} golden={golden} compare={compare} scope={scope}
+            goldenSets={goldenSets} goldenSetId={goldenSetId} onGoldenSet={pickGoldenSet} options={options}
             onClearScope={() => setScope([])} onRun={run} />
         )}
         {tab === "documents" && (

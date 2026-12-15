@@ -1,4 +1,7 @@
-import type { AskResult, Config, Doc, DocChunks, EvalListItem, EvalResult, GoldenQ, IndexStatus, Job, Options } from "./types";
+import type {
+  AskResult, Config, Doc, DocChunks, DraftResult, EvalListItem, EvalResult, Experiment, ExperimentSummary,
+  GoldenQ, GoldenQuestion, GoldenSet, GoldenSetSummary, IndexStatus, Job, NamedConfig, Options,
+} from "./types";
 
 export const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 export const PHOENIX = process.env.NEXT_PUBLIC_PHOENIX_URL || "http://localhost:6006";
@@ -20,6 +23,9 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 const post = <T,>(path: string, data: unknown) =>
   req<T>(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
+const put = <T,>(path: string, data: unknown) =>
+  req<T>(path, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
+const del = (path: string) => req(path, { method: "DELETE" });
 
 export const indexKey = (c: Config) => `${c.chunker}-${c.chunk_chars}-${c.chunk_overlap}|${c.embed_model}`;
 
@@ -37,11 +43,43 @@ export const api = {
     return req<Job>("/documents", { method: "POST", body: fd });
   },
   deleteDocument: (slug: string) => req(`/documents/${encodeURIComponent(slug)}`, { method: "DELETE" }),
-  indexStatus: (c: Config) => post<IndexStatus>("/indexes/status", c),
-  buildIndex: (c: Config) => post<Job>("/indexes", c),
-  ask: (question: string, config: Config, docs: string[] | null, golden_id?: string | null) =>
-    post<AskResult>("/ask", { question, config, docs: docs && docs.length ? docs : null, golden_id: golden_id || null }),
-  golden: () => req<GoldenQ[]>("/golden"),
+  indexStatus: (c: Config, docs?: string[] | null) => post<IndexStatus>("/indexes/status", { ...c, docs: docs || null }),
+  buildIndex: (c: Config, docs?: string[] | null) => post<Job>("/indexes", { ...c, docs: docs || null }),
+  ask: (question: string, config: Config, docs: string[] | null, golden_id?: string | null, golden_set_id?: number | null,
+        score = true, judge_model?: string) =>
+    post<AskResult>("/ask", {
+      question, config, docs: docs && docs.length ? docs : null, golden_id: golden_id || null,
+      golden_set_id: golden_set_id ?? null, score, judge_model,
+    }),
+  golden: (setId?: number | null) => req<GoldenQ[]>(`/golden${setId ? `?set_id=${setId}` : ""}`),
+
+  goldenSets: () => req<GoldenSetSummary[]>("/golden-sets"),
+  goldenSet: (id: number, docs?: string[]) =>
+    req<GoldenSet>(`/golden-sets/${id}${docs && docs.length ? `?docs=${encodeURIComponent(docs.join(","))}` : ""}`),
+  createGoldenSet: (body: { name: string; docs: string[] | null; questions: GoldenQuestion[]; source?: string }) =>
+    post<GoldenSet>("/golden-sets", body),
+  updateGoldenSet: (id: number, body: { name: string; docs: string[] | null; questions: GoldenQuestion[] }) =>
+    put<GoldenSet>(`/golden-sets/${id}`, body),
+  deleteGoldenSet: (id: number) => del(`/golden-sets/${id}`),
+  uploadGoldenSet: (file: File, name: string, docs: string[]) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("name", name);
+    fd.append("docs", docs.join(","));
+    return req<GoldenSet>("/golden-sets/upload", { method: "POST", body: fd });
+  },
+  draftGolden: (docs: string[], n: number, model?: string) => post<Job<DraftResult>>("/golden-sets/draft", { docs, n, model }),
+  templateUrl: () => `${API}/golden-sets/template.csv`,
+
+  experiments: () => req<ExperimentSummary[]>("/experiments"),
+  experiment: (id: number) => req<Experiment>(`/experiments/${id}`),
+  createExperiment: (body: { name: string; docs: string[]; golden_set_id: number | null; configs: NamedConfig[] }) =>
+    post<Experiment>("/experiments", body),
+  updateExperiment: (id: number, body: { name: string; docs: string[]; golden_set_id: number | null; configs: NamedConfig[] }) =>
+    put<Experiment>(`/experiments/${id}`, body),
+  deleteExperiment: (id: number) => del(`/experiments/${id}`),
+  runExperiment: (id: number, kind: "load" | "retrieval" | "answers", judge_model?: string, only?: string[]) =>
+    post<Job>(`/experiments/${id}/run`, { kind, judge_model, only }),
   evalRetrieval: (c: Config) => post<Job>("/eval/retrieval", c),
   evalAnswers: (c: Config, judgeModel?: string) =>
     post<Job>(`/eval/answers${judgeModel ? `?judge_model=${encodeURIComponent(judgeModel)}` : ""}`, c),
@@ -70,6 +108,16 @@ export async function ensureIndex(c: Config, onProgress?: (j: Job) => void): Pro
   onProgress?.(job);
   await waitJob(job, onProgress);
   return api.indexStatus(c);
+}
+
+/** Rough cost of grading every question once with this config (answer + grader call). */
+export function estimateGrading(c: Config, judge: string, options: Options, n = 30) {
+  const price = (m: string) => options.models.find((x) => x.id === m) || { input_per_mtok: 0, output_per_mtok: 0 };
+  const inTok = 400 + c.top_k * Math.min(800, c.chunk_chars / 3.6);
+  const a = price(c.model), j = price(judge);
+  const answer = (n * (inTok * a.input_per_mtok + 320 * a.output_per_mtok)) / 1e6;
+  const grade = (n * ((inTok + 500) * j.input_per_mtok + 350 * j.output_per_mtok)) / 1e6;
+  return { answer, grade, total: answer + grade };
 }
 
 export const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms)} ms`);

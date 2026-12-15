@@ -7,7 +7,9 @@ import argparse
 
 from .config import DEFAULT_CONFIG
 from .evaluation import retrieval_eval
+from . import golden
 from .pipeline import ensure_index, setup
+from .store import connect
 
 
 def main():
@@ -21,8 +23,9 @@ def main():
     cfg = DEFAULT_CONFIG.with_overrides(top_k=a.k, chunker=a.chunker, chunk_chars=a.chunk_chars,
                                         chunk_overlap=a.chunk_overlap, embed_model=a.embed_model)
     setup()
-    ensure_index(cfg)
-    res = retrieval_eval(cfg)
+    gs = golden.get(connect(), None)  # the built-in handbook set, over its own documents
+    ensure_index(cfg, docs=gs["docs"])
+    res = retrieval_eval(cfg, gs, gs["docs"])
     k = cfg.top_k
     print(f"\nRetrieval: {cfg.retriever}, top_k={k}; index: {cfg.index_key}\n")
     for r in res["rows"]:

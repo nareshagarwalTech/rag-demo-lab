@@ -39,36 +39,70 @@ default for loopback; turn `PHOENIX_ENABLE_AUTH` back on before exposing it anyw
 
 ## The lab UI
 
-Three tabs, with configs A and B in the sidebar (tick **Compare A vs B**; changed fields turn orange):
+Four tabs at http://localhost:3100:
 
-- **Ask:** pick a golden question or type one, optionally limited to documents ticked in the
-  Documents tab. Each config shows its pipeline strip (embed, search, assemble, generate, cite with
-  time, tokens and cost), whether the expected passage was retrieved and at what rank, the answer
-  with citation pills, the retrieved chunks, and a Phoenix trace link. With compare on, **What
-  changed** lists the differing settings, a verdict ("B fixes retrieval…"), the deltas, and which
-  chunks entered or left the top k.
-- **Documents:** upload Markdown or PDF (PDFs go through Docling in the `parser` service: layout,
-  reading order, tables kept as Markdown tables; OCR is off, so scanned PDFs come back empty and
-  images aren't described yet). See each document's chunk boundaries and overlaps under config A
-  or B, and the chunk-size histogram.
-- **Evaluate:** *Retrieval quality* (free, ~15 s): recall@k and MRR by question type for A and B,
-  plus a question-by-config grid showing which questions each change fixed or broke. *Answer
-  quality* (paid, confirmed first with a cost estimate): all 30 questions answered, then graded by
-  Claude (default Opus 5.5, choosable) for correctness, faithfulness to the passages, and correct
-  refusals, with a failure type per question. Every evaluation is saved under *Past runs*.
+- **Experiment** (the demo flow): 1) pick or upload the documents (PDF or Markdown); 2) pick, upload
+  (CSV/JSONL, template provided) or have Claude **draft** a golden set from those documents, then
+  review and edit it (each evidence quote is checked against the text); 3) define 2–4 named configs
+  side by side (chunker, chunk size, overlap, embedding model, top-k, Claude model, effort; presets
+  change one thing at a time and cells that differ from config A turn orange); 4) **Load** every
+  config (builds its index over just those documents), **Score retrieval** (free) and **Grade
+  answers** (paid, with a cost estimate first); 5) results: a leaderboard with every KPI, what each
+  change fixed or broke compared with A, recall by question type, quality vs cost, a quality profile
+  of all KPIs, and a question-by-config grid. Experiments are saved.
+- **Ask (A vs B):** one question through two configs. Each answer gets a **quality scorecard**
+  (below) with a diagnosis of where it went wrong, a claim-by-claim check, relevance labels on the
+  retrieved chunks, and a Phoenix trace; with compare on, **What changed** shows every KPI for A
+  and B side by side.
+- **Documents:** upload, chunk boundaries and overlaps under config A or B, chunk-size histogram.
+- **Evaluate (A vs B):** the same evaluations for two configs on the built-in handbook set.
 
-Chunk and embedding settings each need their own index (built on demand, ~30 s, free; indexes are
-kept side by side in Postgres, keyed like `heading-1800-200|qwen3-embedding:0.6b`). Retrieval and
-answer settings apply instantly.
+### Quality KPIs
 
-Claude calls use the server-side refusal fallback where the model has one (Sonnet 5.5, Opus 5.5).
+| Stage | KPI | Measured by |
+|---|---|---|
+| Retrieval | Expected passage found, its rank | golden set evidence quote in a top-k chunk (free) |
+| Retrieval | Recall@k, MRR, evidence precision | golden set (free) |
+| Retrieval | Context relevance | grader labels each chunk relevant / partial / irrelevant |
+| Retrieval | Top similarity, score margin | the vector search (free) |
+| Context use | Attention (context utilization) | share of relevant chunks the answer cited or drew a claim from. Claude's internal attention weights aren't exposed, so this measures use |
+| Context use | Citation coverage | share of answer sentences with a citation (free) |
+| Generation | Groundedness | share of the answer's claims supported by the passages (grader) |
+| Generation | Faithfulness | share of claims that don't contradict the passages (grader) |
+| Generation | Answer relevance | grader, 1–5 scaled to 0–100% |
+| Generation | Correctness | grader vs the expected answer (golden questions) |
+| Operations | Cost, tokens, latency per stage | the run itself |
+
+The grader is one Claude call per answer (default Opus 5.5 for evaluations, Sonnet 5.5 for live
+Ask scoring; both selectable), traced as an `evaluate` span with the KPIs as `lab.kpi.*`
+attributes. The in-app guide ("How quality is measured…") explains each KPI and what a low value
+tells you to change.
+
+Chunk and embedding settings each need their own index (built on demand; indexes are kept side by
+side in Postgres, keyed like `heading-1800-200|qwen3-embedding:0.6b`). Retrieval and answer
+settings apply instantly. Claude calls use the server-side refusal fallback where the model has
+one (Sonnet 5.5, Opus 5.5). Embedding models: `qwen3-embedding:0.6b` (default) and `bge-m3`.
+
+### Example: handbook experiment (retrieval, 26 answerable questions, free)
+
+| Config | Change | Chunks | Recall@k | MRR | Evidence precision |
+|---|---|---|---|---|---|
+| Baseline | heading-aware 1800/200, qwen3, top 5 | 686 | 92% | 0.81 | 20% |
+| Small chunks | fixed 500/50 | 1,496 | 87% | 0.71 | 21% |
+| bge-m3 | embedding model | 686 | 77% | 0.72 | 18% |
+| Top 12 | top-k 12 | 686 | 98% | 0.82 | 9% |
+
+More context finds more of the evidence but dilutes it; on this corpus neither smaller chunks nor
+bge-m3 beat the baseline.
 
 ## Layout
 
 - `api/app/stages.py` — the stage engine: one small class per stage, each emitting an OpenInference span
 - `api/app/pipeline.py` — ingestion and query pipelines; every run is also written to the `runs` table
 - `api/app/config.py` — `RunConfig`: a run is a config plus a question. Later phases add switches here
-- `api/app/evaluation.py` — retrieval eval (recall@k, hit@k, MRR by tag) and answer eval (Claude grader)
+- `api/app/evaluation.py` — retrieval eval (recall@k, hit@k, MRR, precision by tag) and answer eval
+- `api/app/quality.py` — the quality scorecard: grader call, KPIs and diagnosis
+- `api/app/golden.py` — golden sets: built-in, upload (CSV/JSONL), Claude drafts, evidence checks
 - `api/app/jobs.py` — background jobs for index builds, uploads and evals (the UI polls them)
 - `api/app/eval_retrieval.py` — the retrieval eval from the command line
 - `parser/` — Docling PDF → Markdown service (CPU only, not published to the Mac)

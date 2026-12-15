@@ -9,7 +9,6 @@ answer against the expected answer and the passages it was given. Costs money: o
 answer call plus one grading call per question."""
 from __future__ import annotations
 
-import json
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
@@ -24,130 +23,99 @@ from .store import connect
 
 
 def _summarize(rows: list[dict], metrics: list[str]) -> dict:
-    by_tag = defaultdict(lambda: defaultdict(float))
+    """Mean of each metric per tag (and ALL), over the rows where the metric applies (not None)."""
+    sums = defaultdict(lambda: defaultdict(float))
+    counts = defaultdict(lambda: defaultdict(int))
+    n = defaultdict(int)
     for r in rows:
         for tag in r["tags"] + ["ALL"]:
-            s = by_tag[tag]
-            s["n"] += 1
+            n[tag] += 1
             for m in metrics:
                 v = r.get(m)
-                s[m] += float(v) if v is not None else 0.0
-    return {tag: {"n": int(s["n"]), **{m: round(s[m] / s["n"], 3) for m in metrics}}
-            for tag, s in by_tag.items()}
+                if v is not None:
+                    sums[tag][m] += float(v)
+                    counts[tag][m] += 1
+    return {tag: {"n": n[tag], **{m: (round(sums[tag][m] / counts[tag][m], 3) if counts[tag][m] else None)
+                                  for m in metrics}} for tag in n}
 
 
-def retrieval_eval(cfg: RunConfig, progress: Callable[[dict], None] | None = None) -> dict:
+def retrieval_eval(cfg: RunConfig, gs: dict, docs: list[str] | None = None,
+                   progress: Callable[[dict], None] | None = None) -> dict:
+    """Retrieval metrics over the golden set's answerable questions that have evidence quotes."""
     progress = progress or (lambda _: None)
     conn = connect()
-    if not index_status(conn, cfg)["ready"]:
+    if not index_status(conn, cfg, docs)["ready"]:
         raise RuntimeError(f"index {cfg.index_key} is not built")
     retriever = VectorRetriever(conn, OllamaEmbedder(cfg.embed_model))
-    qs = [g for g in golden.load() if g["evidence"]]
+    qs = [g for g in gs["questions"] if g["answerable"] and g["evidence"]]
+    if not qs:
+        raise RuntimeError("this golden set has no answerable questions with evidence quotes, "
+                           "so retrieval can't be scored (answer grading still works)")
     rows = []
     for i, g in enumerate(qs):
         progress({"step": "retrieve", "done": i, "total": len(qs), "question": g["id"]})
-        hits = retriever.retrieve(g["question"], cfg)
+        hits = retriever.retrieve(g["question"], cfg, docs)
         covered = [any(golden.norm(e["quote"]) in golden.norm(h.text) for h in hits)
                    for e in g["evidence"]]
         first = next((h.rank for h in hits if golden.covers(h.text, g)), None)
-        ranks = retriever.full_rank(golden.evidence_chunks(conn, g, cfg.index_key), cfg)
+        ranks = retriever.full_rank(golden.evidence_chunks(conn, g, cfg.index_key, docs), cfg, docs)
         recall = sum(covered) / len(covered)
+        n_gold = sum(golden.covers(h.text, g) for h in hits)
         rows.append({"id": g["id"], "question": g["question"], "tags": g["tags"],
                      "recall": round(recall, 3), "hit": recall == 1.0, "first_rank": first,
                      "rr": round(1 / first, 3) if first else 0.0,
+                     # share of the top k that holds evidence (context precision against the golden set)
+                     "precision": round(n_gold / len(hits), 3) if hits else 0.0,
+                     "top_score": round(hits[0].score, 4) if hits else None,
+                     "margin": round(hits[0].score - hits[-1].score, 4) if len(hits) > 1 else None,
                      "best_rank": min(ranks.values()) if ranks else None,
                      "top": [{"rank": h.rank, "doc": h.doc_slug, "heading": h.heading,
                               "score": round(h.score, 4), "gold": golden.covers(h.text, g)} for h in hits]})
-    summary = _summarize(rows, ["recall", "hit", "rr"])
+    summary = _summarize(rows, ["recall", "hit", "rr", "precision", "top_score", "margin"])
+    n_chunks = index_status(conn, cfg, docs)["chunks"]
     return {"kind": "retrieval", "config": cfg.as_dict(), "index_key": cfg.index_key,
-            "top_k": cfg.top_k, "summary": summary, "rows": rows}
+            "top_k": cfg.top_k, "chunks": n_chunks, "golden_set_id": gs["id"], "docs": docs,
+            "skipped_no_evidence": sum(1 for g in gs["questions"] if g["answerable"] and not g["evidence"]),
+            "summary": summary, "rows": rows}
 
 
-JUDGE_SYSTEM = """You grade answers from a retrieval-augmented assistant for a company handbook.
-You get the question, the expected answer written by a person, the passages the assistant was given,
-and the assistant's answer. Grade strictly and briefly.
-
-- verdict: "correct" if the answer states the key facts of the expected answer without contradicting
-  it; "partial" if it has some of the key facts or adds a material error; "incorrect" otherwise.
-  For a question whose expected answer says the handbook does not cover it, the answer is "correct"
-  only if it declines to answer, and "incorrect" if it gives an answer.
-- refused: true if the assistant said it did not know or could not answer from the excerpts.
-- unsupported_claims: factual claims in the answer that no passage supports (empty if none).
-  Judge support only against the passages, not against your own knowledge.
-- The [n] markers in the answer number its citations in the order they were first used; they are
-  not the passage numbers. Ignore citation numbering when grading.
-- reason: one sentence."""
-
-JUDGE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "verdict": {"type": "string", "enum": ["correct", "partial", "incorrect"]},
-        "refused": {"type": "boolean"},
-        "unsupported_claims": {"type": "array", "items": {"type": "string"}},
-        "reason": {"type": "string"},
-    },
-    "required": ["verdict", "refused", "unsupported_claims", "reason"],
-    "additionalProperties": False,
-}
-
-
-def _cost(model: str, inp: int, out: int) -> float:
-    pin, pout = PRICES.get(model, (0, 0))
-    return inp * pin / 1e6 + out * pout / 1e6
-
-
-def judge(client: anthropic.Anthropic, g: dict, run: dict, model: str | None = None) -> dict:
-    model = model or SETTINGS.judge_model
-    passages = "\n\n".join(f"[{r['rank']}] {r['title']} › {r['heading']}\n{r['text']}"
-                           for r in run["retrieved"])
-    prompt = (f"<question>{g['question']}</question>\n"
-              f"<expected_answer>{g['expected_answer']}</expected_answer>\n"
-              f"<passages>\n{passages}\n</passages>\n"
-              f"<assistant_answer>{run['answer']}</assistant_answer>")
-    resp = client.beta.messages.create(
-        model=model,
-        max_tokens=4000,
-        system=JUDGE_SYSTEM,
-        messages=[{"role": "user", "content": prompt}],
-        output_config={"effort": SETTINGS.judge_effort,
-                       "format": {"type": "json_schema", "schema": JUDGE_SCHEMA}},
-        **fallback_kwargs(model),
-    )
-    if resp.stop_reason == "refusal":
-        raise RuntimeError(f"grader declined: {getattr(resp, 'stop_details', None)}")
-    data = json.loads(next(b.text for b in resp.content if b.type == "text"))
-    data["cost_usd"] = round(_cost(resp.model, resp.usage.input_tokens, resp.usage.output_tokens), 6)
-    data["model"] = resp.model
-    return data
-
-
-def answer_eval(cfg: RunConfig, progress: Callable[[dict], None] | None = None,
+def answer_eval(cfg: RunConfig, gs: dict, docs: list[str] | None = None,
+                progress: Callable[[dict], None] | None = None,
                 workers: int = 4, judge_model: str | None = None) -> dict:
     judge_model = judge_model or SETTINGS.judge_model
     progress = progress or (lambda _: None)
-    qs = list(golden.load())
+    qs = list(gs["questions"])
     client = anthropic.Anthropic()
     done = [0]
 
     def one(g):
-        run = ask(g["question"], cfg, golden_id=g["id"], save=False)
-        grade = judge(client, g, run, judge_model)
+        # One answer call plus one grader call: the grader returns the whole quality scorecard.
+        run = ask(g["question"], cfg, docs, golden_id=g["id"], save=False, gs=gs,
+                  score=True, judge_model=judge_model, client=client)
+        q, m = run["quality"], run["quality"]["kpis"]
         done[0] += 1
         progress({"step": "grade", "done": done[0], "total": len(qs), "question": g["id"]})
-        answerable = bool(g["evidence"])
-        verdict = grade["verdict"]
+        verdict = q["verdict"] if q["verdict"] != "n/a" else None
         return {
-            "id": g["id"], "question": g["question"], "tags": g["tags"], "answerable": answerable,
+            "id": g["id"], "question": g["question"], "tags": g["tags"], "answerable": g["answerable"],
             "expected_answer": g["expected_answer"], "answer": run["answer"],
-            "verdict": verdict, "correct": verdict == "correct",
-            "score": {"correct": 1.0, "partial": 0.5, "incorrect": 0.0}[verdict],
-            "refused": grade["refused"],
-            "refusal_ok": grade["refused"] == (not answerable),
-            "faithful": not grade["unsupported_claims"],
-            "unsupported_claims": grade["unsupported_claims"], "reason": grade["reason"],
+            "verdict": verdict or "partial", "graded": verdict is not None,
+            "correct": (verdict == "correct") if verdict else None,
+            "score": m["correctness"],
+            "refused": m["refused"],
+            "refusal_ok": (m["refused"] == (not g["answerable"])),
+            "faithful": not m["unsupported"] and not m["contradicted"],
+            "unsupported_claims": [c["claim"] for c in q["claims"] if c["status"] != "supported"],
+            "reason": q["reason"],
             "gold_in_top_k": (run["gold"] or {}).get("in_top_k"),
             "citations": len(run["citations"]),
-            "answer_cost_usd": run["usage"]["cost_usd"], "judge_cost_usd": grade["cost_usd"],
+            # scorecard KPIs (None where they don't apply)
+            "context_relevance": m["context_relevance"], "utilization": m["utilization"],
+            "groundedness": m["groundedness"], "faithfulness": m["faithfulness"],
+            "answer_relevance": None if m["refused"] else m["answer_relevance"],
+            "citation_coverage": m["citation_coverage"],
+            "diagnosis": q["diagnosis"],
+            "answer_cost_usd": run["usage"]["cost_usd"], "judge_cost_usd": q["grader"]["cost_usd"],
             "latency_ms": run["timings"]["total_ms"], "trace_id": run["trace_id"],
             "phoenix_url": run["phoenix_url"],
         }
@@ -155,10 +123,11 @@ def answer_eval(cfg: RunConfig, progress: Callable[[dict], None] | None = None,
     progress({"step": "grade", "done": 0, "total": len(qs)})
     with ThreadPoolExecutor(max_workers=workers) as pool:
         rows = list(pool.map(one, qs))
-    summary = _summarize(rows, ["score", "correct", "refusal_ok", "faithful"])
+    summary = _summarize(rows, ["score", "correct", "refusal_ok", "faithful", "context_relevance", "utilization",
+                                "groundedness", "faithfulness", "answer_relevance", "citation_coverage"])
     lat = sorted(r["latency_ms"] for r in rows)
     totals = {"answer_cost_usd": round(sum(r["answer_cost_usd"] for r in rows), 4),
               "judge_cost_usd": round(sum(r["judge_cost_usd"] for r in rows), 4),
               "p50_latency_ms": lat[len(lat) // 2], "p95_latency_ms": lat[int(len(lat) * 0.95) - 1]}
     return {"kind": "answers", "config": cfg.as_dict(), "index_key": cfg.index_key,
-            "judge_model": judge_model, "summary": summary, "totals": totals, "rows": rows}
+            "golden_set_id": gs["id"], "docs": docs, "judge_model": judge_model, "summary": summary, "totals": totals, "rows": rows}
