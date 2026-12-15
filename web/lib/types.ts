@@ -1,0 +1,169 @@
+export type Config = {
+  chunker: string;
+  chunk_chars: number;
+  chunk_overlap: number;
+  embed_model: string;
+  top_k: number;
+  model: string;
+  effort: string;
+};
+
+export type Slot = "A" | "B";
+
+export type Options = {
+  defaults: Config & Record<string, unknown>;
+  chunkers: { id: string; label: string }[];
+  embed_models: string[];
+  models: { id: string; input_per_mtok: number; output_per_mtok: number }[];
+  efforts: string[];
+  judge_model: string;
+  phoenix: string;
+};
+
+export type Job<R = unknown> = {
+  id: string;
+  kind: string;
+  label: string;
+  status: "running" | "done" | "error";
+  progress: { step?: string; done?: number; total?: number; doc?: string; phase?: string; detail?: string; question?: string };
+  result: R | null;
+  error: string | null;
+};
+
+export type IndexStatus = {
+  key: string;
+  documents: number;
+  indexed_documents: number;
+  chunks: number;
+  ready: boolean;
+};
+
+export type Doc = {
+  slug: string;
+  title: string;
+  url: string;
+  source: "handbook" | "upload";
+  kind: "md" | "pdf";
+  chars: number;
+  meta: { pages?: number; tables?: number; pictures?: number; seconds?: number; filename?: string };
+};
+
+export type DocChunks = Doc & {
+  content: string;
+  index_key: string;
+  chunks: { id: number | null; ord: number; heading: string; start: number; end: number; chars: number }[];
+};
+
+export type Retrieved = {
+  rank: number;
+  chunk_id: number;
+  doc: string;
+  title: string;
+  heading: string;
+  url: string;
+  score: number;
+  text: string;
+  gold: boolean;
+  cited: boolean;
+};
+
+export type Citation = {
+  n: number;
+  chunk_id: number;
+  doc: string;
+  title: string;
+  heading: string;
+  url: string;
+  retrieval_rank: number;
+  cited_text: string;
+};
+
+export type AskResult = {
+  question: string;
+  answer: string;
+  refused: boolean;
+  citations: Citation[];
+  retrieved: Retrieved[];
+  model: string;
+  usage: { input_tokens: number; output_tokens: number; cost_usd: number };
+  timings: { embed_query_ms: number; search_ms: number; assemble_ms: number; generate_ms: number; total_ms: number };
+  trace_id: string;
+  phoenix_url: string;
+  config: Config;
+  index_key: string;
+  docs: string[] | null;
+  golden: { id: string; tags: string[]; expected_answer: string } | null;
+  gold:
+    | { id: string; chunk_ids: number[]; ranks: Record<string, number>; best_rank: number | null; in_top_k: boolean; first_rank_in_top_k: number | null; unanswerable?: undefined }
+    | { id: string; unanswerable: true }
+    | null;
+};
+
+export type GoldenQ = {
+  id: string;
+  question: string;
+  tags: string[];
+  expected_answer: string;
+  answerable: boolean;
+  evidence_docs: string[];
+};
+
+export type RetrievalRow = {
+  id: string;
+  question: string;
+  tags: string[];
+  recall: number;
+  hit: boolean;
+  first_rank: number | null;
+  rr: number;
+  best_rank: number | null;
+  top: { rank: number; doc: string; heading: string; score: number; gold: boolean }[];
+};
+
+export type AnswerRow = {
+  id: string;
+  question: string;
+  tags: string[];
+  answerable: boolean;
+  expected_answer: string;
+  answer: string;
+  verdict: "correct" | "partial" | "incorrect";
+  score: number;
+  refused: boolean;
+  refusal_ok: boolean;
+  faithful: boolean;
+  unsupported_claims: string[];
+  reason: string;
+  gold_in_top_k: boolean | null;
+  citations: number;
+  answer_cost_usd: number;
+  judge_cost_usd: number;
+  latency_ms: number;
+  trace_id: string;
+  phoenix_url: string;
+};
+
+export type TagSummary = Record<string, { n: number } & Record<string, number>>;
+
+export type EvalResult<R> = {
+  kind: "retrieval" | "answers";
+  config: Config;
+  index_key: string;
+  top_k?: number;
+  judge_model?: string;
+  summary: TagSummary;
+  totals?: { answer_cost_usd: number; judge_cost_usd: number; p50_latency_ms: number; p95_latency_ms: number };
+  rows: R[];
+  eval_id: number;
+  created_at: string;
+};
+
+export type EvalListItem = {
+  id: number;
+  created_at: string;
+  kind: "retrieval" | "answers";
+  config: Config;
+  summary: TagSummary;
+  totals: EvalResult<unknown>["totals"] | null;
+  index_key: string;
+};

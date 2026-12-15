@@ -1,4 +1,5 @@
-# RAG demo lab, phase 1: Postgres + pgvector, Arize Phoenix, and the lab API.
+# RAG demo lab: Postgres + pgvector, Arize Phoenix, the lab API, the Docling PDF parser
+# and the lab UI (Next.js).
 # Ollama runs natively on the Mac (Homebrew service) so embeddings use the GPU;
 # containers reach it through host.docker.internal.
 services:
@@ -42,6 +43,8 @@ services:
       PHOENIX_PUBLIC_URL: http://localhost:6006
       CORPUS_DIR: /data/handbook
       GOLDEN_FILE: /data/golden/policy_desk.jsonl
+      PARSER_URL: http://parser:8001
+      CORS_ORIGINS: http://localhost:3100,http://127.0.0.1:3100
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -53,6 +56,22 @@ services:
         condition: service_healthy
       phoenix:
         condition: service_started
+      parser:
+        condition: service_started
+
+  parser:
+    build: ./parser   # Docling, CPU only; reached by the API, not published to the Mac
+
+  web:
+    build:
+      context: ./web
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+        NEXT_PUBLIC_PHOENIX_URL: http://localhost:6006
+    ports:
+      - "127.0.0.1:3100:3000"   # 3100 on the Mac (3000 is often taken by other dev servers)
+    depends_on:
+      - api
 
 volumes:
   pgdata:

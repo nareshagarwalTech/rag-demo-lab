@@ -1,5 +1,5 @@
 """Run config. A run is a config (which variant of each stage) plus a question.
-Phase 1 has one variant per stage; later phases add switches here, not code paths."""
+Each stage reads its variant from here; adding a variant is a new value, not a new code path."""
 import os
 from dataclasses import dataclass, field, replace
 
@@ -38,6 +38,12 @@ class RunConfig:
     def as_dict(self) -> dict:
         return {k: getattr(self, k) for k in self.__dataclass_fields__}
 
+    @property
+    def index_key(self) -> str:
+        """The settings that change what is stored: chunking and embedding. Two configs that
+        differ only in retrieval or generation settings share one index."""
+        return f"{self.chunker}-{self.chunk_chars}-{self.chunk_overlap}|{self.embed_model}"
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -49,7 +55,22 @@ class Settings:
     corpus_dir: str = _env("CORPUS_DIR", "data/handbook")
     golden_file: str = _env("GOLDEN_FILE", "data/golden/policy_desk.jsonl")
     handbook_base_url: str = "https://handbook.gitlab.com/handbook/"
+    parser_url: str = _env("PARSER_URL", "http://localhost:8001")
+    # The grader for answer evaluation: a second Claude call per question.
+    judge_model: str = _env("JUDGE_MODEL", "claude-opus-5-5")
+    judge_effort: str = _env("JUDGE_EFFORT", "low")
+    cors_origins: str = _env("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
 
 
 SETTINGS = Settings()
 DEFAULT_CONFIG = RunConfig()
+
+
+# Server-side refusal fallback (beta) exists for Opus 5.5 and Sonnet 5.5 (and Fable), not Haiku 5.5.
+FALLBACK_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-")
+
+
+def fallback_kwargs(model: str) -> dict:
+    if model.startswith(FALLBACK_MODELS):
+        return {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+    return {}

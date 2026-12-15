@@ -1,69 +1,37 @@
-"""Retrieval-only evaluation over the golden set: no model calls, runs in seconds.
+"""Retrieval-only evaluation over the golden set, from the command line (no model calls).
+The same evaluation runs from the lab UI's Evaluate tab.
 
-Evidence is stored as (doc, verbatim quote), not chunk ids, so the golden set stays
-valid when chunking changes. A retrieved chunk "covers" a quote when it contains it.
-
-    docker compose exec api python -m app.eval_retrieval [--k 5]
+    docker compose exec api python -m app.eval_retrieval [--k 5] [--chunker fixed] [--chunk-chars 1200]
 """
 import argparse
-import json
-import re
-from collections import defaultdict
 
-from .config import DEFAULT_CONFIG, SETTINGS
-from .stages import OllamaEmbedder, VectorRetriever
-from .store import connect
-
-
-def norm(s: str) -> str:
-    return re.sub(r"\s+", " ", s).strip().lower()
+from .config import DEFAULT_CONFIG
+from .evaluation import retrieval_eval
+from .pipeline import ensure_index, setup
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--k", type=int, default=DEFAULT_CONFIG.top_k)
-    args = ap.parse_args()
-    cfg = DEFAULT_CONFIG.with_overrides(top_k=args.k)
-
-    golden = [json.loads(l) for l in open(SETTINGS.golden_file) if l.strip()]
-    conn = connect()
-    docs = {slug: norm(content) for slug, content in conn.execute("SELECT slug, content FROM documents")}
-
-    # 1. Every evidence quote must exist in its document, or the golden set is wrong.
-    bad = [(g["id"], e["doc"]) for g in golden for e in g["evidence"]
-           if norm(e["quote"]) not in docs.get(e["doc"], "")]
-    if bad:
-        print("Evidence quotes not found in corpus:", bad)
-        raise SystemExit(1)
-
-    index_cfg = ", ".join(r[0] for r in conn.execute("SELECT DISTINCT config FROM chunks"))
-    n_chunks = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
-    retriever = VectorRetriever(conn, OllamaEmbedder(cfg.embed_model))
-    by_tag = defaultdict(lambda: {"n": 0, "recall": 0.0, "hit": 0, "mrr": 0.0})
-    rows = []
-    for g in golden:
-        if not g["evidence"]:
-            continue  # unanswerable: nothing to retrieve; judged at generation time
-        hits = retriever.retrieve(g["question"], cfg)
-        texts = [norm(h.text) for h in hits]
-        covered = [any(norm(e["quote"]) in t for t in texts) for e in g["evidence"]]
-        first = next((i + 1 for i, t in enumerate(texts)
-                      if any(norm(e["quote"]) in t for e in g["evidence"])), None)
-        recall = sum(covered) / len(covered)
-        rr = 1 / first if first else 0.0
-        rows.append((g["id"], recall, first, g["question"][:60]))
-        for tag in g["tags"] + ["ALL"]:
-            s = by_tag[tag]
-            s["n"] += 1; s["recall"] += recall; s["hit"] += recall == 1.0; s["mrr"] += rr
-
-    print(f"\nRetrieval: {cfg.retriever}, top_k={cfg.top_k}; index: {index_cfg} ({n_chunks} chunks)\n")
-    for qid, recall, first, q in rows:
-        mark = "ok " if recall == 1.0 else ("½  " if recall else "MISS")
-        print(f"  {mark} {qid}  rank={first or '-':<3} {q}")
-    print(f"\n  {'tag':<14}{'n':>3}  recall@{cfg.top_k}  hit@{cfg.top_k}   MRR")
-    for tag in sorted(by_tag, key=lambda t: (t == "ALL", t)):
-        s = by_tag[tag]
-        print(f"  {tag:<14}{s['n']:>3}   {s['recall']/s['n']:.2f}     {s['hit']/s['n']:.2f}   {s['mrr']/s['n']:.2f}")
+    ap.add_argument("--k", type=int, default=None)
+    ap.add_argument("--chunker", default=None)
+    ap.add_argument("--chunk-chars", type=int, default=None)
+    ap.add_argument("--chunk-overlap", type=int, default=None)
+    ap.add_argument("--embed-model", default=None)
+    a = ap.parse_args()
+    cfg = DEFAULT_CONFIG.with_overrides(top_k=a.k, chunker=a.chunker, chunk_chars=a.chunk_chars,
+                                        chunk_overlap=a.chunk_overlap, embed_model=a.embed_model)
+    setup()
+    ensure_index(cfg)
+    res = retrieval_eval(cfg)
+    k = cfg.top_k
+    print(f"\nRetrieval: {cfg.retriever}, top_k={k}; index: {cfg.index_key}\n")
+    for r in res["rows"]:
+        mark = "ok " if r["hit"] else ("½  " if r["recall"] else "MISS")
+        print(f"  {mark} {r['id']}  rank={r['first_rank'] or '-':<3} best={r['best_rank'] or '-':<4} {r['question'][:60]}")
+    print(f"\n  {'tag':<14}{'n':>3}  recall@{k}  hit@{k}   MRR")
+    for tag in sorted(res["summary"], key=lambda t: (t == "ALL", t)):
+        s = res["summary"][tag]
+        print(f"  {tag:<14}{s['n']:>3}   {s['recall']:.2f}     {s['hit']:.2f}   {s['rr']:.2f}")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 """The stage engine. Each stage is a small class: config in, input in, output out,
-and one trace span. Phase 1 ships one variant per stage (the POC preset):
-parse -> chunk (fixed size with overlap) -> embed (Ollama) -> index (pgvector)
--> retrieve (dense top-k) -> assemble (document blocks) -> generate + cite (Claude)."""
+and one trace span. Stages: parse (Markdown; PDFs via the Docling parser service) -> chunk (fixed |
+heading-aware) -> embed (Ollama) -> index (pgvector) -> retrieve (dense top-k)
+-> assemble (document blocks) -> generate + cite (Claude)."""
 from __future__ import annotations
 
 import json
@@ -14,7 +14,7 @@ import httpx
 import numpy as np
 import yaml
 
-from .config import PRICES, SETTINGS, RunConfig
+from .config import PRICES, SETTINGS, RunConfig, fallback_kwargs
 from .tracing import set_output, stage_span
 
 # ---------------------------------------------------------------- parse
@@ -37,7 +37,11 @@ class MarkdownParser:
     """Strips Hugo front matter and shortcodes; keeps Markdown headings."""
 
     def parse(self, path: Path) -> Document:
-        raw = path.read_text(encoding="utf-8")
+        slug = path.stem
+        return self.parse_text(slug, path.read_text(encoding="utf-8"),
+                               SETTINGS.handbook_base_url + slug.replace("__", "/") + "/")
+
+    def parse_text(self, slug: str, raw: str, url: str = "") -> Document:
         meta, body = {}, raw
         m = _FRONT_MATTER.match(raw)
         if m:
@@ -45,9 +49,11 @@ class MarkdownParser:
             body = raw[m.end():]
         body = _HTML_COMMENT.sub("", _SHORTCODE.sub("", body))
         body = re.sub(r"\n{3,}", "\n\n", body).strip()
-        slug = path.stem
-        url = SETTINGS.handbook_base_url + slug.replace("__", "/") + "/"
-        return Document(slug=slug, title=str(meta.get("title") or slug), url=url, content=body)
+        title = meta.get("title")
+        if not title:  # first level-1 heading, else the first heading of any level, else the slug
+            h = re.search(r"^#\s+(.+)$", body, re.M) or re.search(r"^#{2,6}\s+(.+)$", body, re.M)
+            title = h.group(1).strip() if h else slug.removeprefix("upload__")
+        return Document(slug=slug, title=str(title), url=url, content=body)
 
 
 # ---------------------------------------------------------------- chunk
@@ -204,25 +210,36 @@ class Hit:
 
 
 class VectorRetriever:
-    """Dense top-k by cosine similarity over the HNSW index."""
+    """Dense top-k by cosine similarity, within one index (and optionally some documents)."""
 
     def __init__(self, conn, embedder: OllamaEmbedder):
         self.conn, self.embedder = conn, embedder
+        self.timings: dict = {}
+        self.qvec = None
 
-    def retrieve(self, question: str, cfg: RunConfig) -> list[Hit]:
+    def retrieve(self, question: str, cfg: RunConfig, docs: list[str] | None = None) -> list[Hit]:
+        import time
+        t = time.perf_counter()
         with stage_span("embed_query", "EMBEDDING", question,
                         **{"embedding.model_name": cfg.embed_model}) as span:
             qvec = self.embedder.embed_query(question)
             span.set_attribute("embedding.embeddings.0.embedding.text", question)
             span.set_attribute("lab.vector_preview", str([round(x, 4) for x in qvec[:8]]))
+        self.timings["embed_query_ms"] = round((time.perf_counter() - t) * 1000)
+        self.qvec = np.array(qvec)
+        t = time.perf_counter()
         with stage_span("retrieve", "RETRIEVER", question, **{"lab.retriever": cfg.retriever,
-                                                             "lab.top_k": cfg.top_k}) as span:
+                                                             "lab.top_k": cfg.top_k,
+                                                             "lab.index": cfg.index_key}) as span:
+            doc_filter = "AND d.slug = ANY(%s)" if docs else ""
+            params = [self.qvec, cfg.index_key] + ([docs] if docs else []) + [self.qvec, cfg.top_k]
             rows = self.conn.execute(
-                """SELECT c.id, d.slug, d.title, d.url, c.heading, c.text,
-                          1 - (c.embedding <=> %s) AS score
-                   FROM chunks c JOIN documents d ON d.id = c.doc_id
-                   ORDER BY c.embedding <=> %s LIMIT %s""",
-                (np.array(qvec), np.array(qvec), cfg.top_k),
+                f"""SELECT c.id, d.slug, d.title, d.url, c.heading, c.text,
+                           1 - (c.embedding <=> %s) AS score
+                    FROM chunks c JOIN documents d ON d.id = c.doc_id
+                    WHERE c.index_key = %s {doc_filter}
+                    ORDER BY c.embedding <=> %s LIMIT %s""",
+                params,
             ).fetchall()
             hits = [Hit(r[0], r[1], r[2], r[3], r[4] or "", r[5], float(r[6]), i + 1)
                     for i, r in enumerate(rows)]
@@ -234,7 +251,25 @@ class VectorRetriever:
                 span.set_attribute(f"{p}.metadata", json.dumps({"doc": h.doc_slug, "heading": h.heading}))
             set_output(span, [{"rank": h.rank, "chunk_id": h.chunk_id, "doc": h.doc_slug,
                                "heading": h.heading, "score": round(h.score, 4)} for h in hits])
-            return hits
+        self.timings["search_ms"] = round((time.perf_counter() - t) * 1000)
+        return hits
+
+    def full_rank(self, chunk_ids: list[int], cfg: RunConfig, docs: list[str] | None = None) -> dict:
+        """Rank (1 = best) of given chunks among all chunks in scope, for the last question.
+        Shows where a chunk that missed the top-k actually landed."""
+        if not chunk_ids or self.qvec is None:
+            return {}
+        doc_filter = "AND d.slug = ANY(%s)" if docs else ""
+        out = {}
+        for cid in chunk_ids:
+            params = [cfg.index_key] + ([docs] if docs else []) + [self.qvec, self.qvec, cid]
+            r = self.conn.execute(
+                f"""SELECT count(*) + 1 FROM chunks c JOIN documents d ON d.id = c.doc_id
+                    WHERE c.index_key = %s {doc_filter}
+                      AND (c.embedding <=> %s) < (SELECT embedding <=> %s FROM chunks WHERE id = %s)""",
+                params).fetchone()
+            out[cid] = r[0]
+        return out
 
 
 # ---------------------------------------------------------------- assemble + generate + cite
@@ -256,7 +291,7 @@ class DocumentBlockAssembler:
                 "type": "document",
                 "source": {"type": "text", "media_type": "text/plain", "data": h.text},
                 "title": f"{h.doc_title} › {h.heading}" if h.heading else h.doc_title,
-                "context": f"Source: {h.url} (chunk {h.chunk_id})",
+                "context": f"Source: {h.url or 'uploaded document ' + h.doc_slug} (chunk {h.chunk_id})",
                 "citations": {"enabled": True},
             } for h in hits]
             content = blocks + [{"type": "text", "text": question}]
@@ -292,9 +327,8 @@ class ClaudeGenerator:
                 system=SYSTEM_PROMPT,
                 messages=[{"role": "user", "content": content}],
                 output_config={"effort": cfg.effort},
-                # Server-side refusal fallback: if the model declines, the API reroutes.
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
+                # Server-side refusal fallback, where the model has one: if it declines, the API reroutes.
+                **fallback_kwargs(cfg.model),
             )
             if resp.stop_reason == "refusal":
                 raise RuntimeError(f"Claude declined: {getattr(resp, 'stop_details', None)}")
