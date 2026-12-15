@@ -87,3 +87,11 @@ citations like UK maternity leave labelled "Bike to Work/Tax Saver Commuter Sche
 Heading-aware chunking fixed the mileage-rate miss (pd-15, now rank 1) and lost the vacation-cap
 question (pd-20, gold chunk at rank 10 behind per-country "Time Off" sections that look alike).
 That second one is a ranking problem for hybrid search and reranking (M5, M6), not a chunking one.
+
+## Decisions
+
+- **Plain Python core, LangGraph later (2026-12-15).** The pipeline stays hand-written (`stages.py`,
+  `pipeline.py`) so every stage is visible and traced with our own fields. LangGraph comes in later for
+  the modules whose shape is a loop or branch (M7 query transformation, M13 agentic RAG, M15 routing and
+  CRAG), and LangChain/LangGraph can appear as one comparison module against the plain pipeline. Phoenix
+  stays the tracing backend either way.
