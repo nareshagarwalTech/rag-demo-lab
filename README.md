@@ -83,7 +83,17 @@ default for loopback; turn `PHOENIX_ENABLE_AUTH` back on before exposing it anyw
 
 ## The lab UI
 
-Six tabs at http://localhost:3100. The **Control room** is the default.
+Seven tabs at http://localhost:3100. The **Overview** is the default.
+
+### Overview
+
+The place to start. It says what the lab is (an assistant that answers from a company's own documents,
+with five collections and eight personas), then follows one question through the production setup in
+eight steps: identity, request guards, embedding, search, rerank, making the passages safe, generating a
+cited answer, and checking and recording. Each step explains what it is for, and after a run it shows
+what it did for that question, with its time and cost. Three example questions (a policy question,
+restricted data, an ops question) show different parts of the system; each step links to its card in the
+Control room. The answer cache is off by default here so every step runs.
 
 ### Control room (Phase 1)
 
@@ -688,6 +698,7 @@ Two layers make a smaller difference than you might expect, and the tab says so:
 - `data/scifact/` — BEIR SciFact (CC BY-SA 4.0): 5,183 abstracts, 300 test queries and their labels, and the 256-dimension vectors
 - `data/scale/results/` — the measured cloud results the stage 8 cards show
 - `web/components/control/` — the control room: catalog, options drawer, run columns with the live strip, inspector, cost breakdown
+- `web/components/overview/` — the Overview tab: what the lab is and one question followed step by step
 - `web/components/architecture/` — the Architecture tab: layers, reference run, with-and-without comparison
 
 Evidence is stored as quotes, not chunk ids, so the golden set survives any change of chunking.

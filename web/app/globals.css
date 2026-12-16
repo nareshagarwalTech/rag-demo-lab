@@ -434,3 +434,30 @@ td .good, span.good { color: var(--good); } td .bad, span.bad { color: var(--bad
 .arch-changes tr.changed td { font-weight: 600; }
 .arch-changes tr.changed td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 @media (max-width: 1100px) { .arch-grid { grid-template-columns: 1fr; } .arch-detail { position: static; } }
+
+/* ---------------------------------------------------------------- overview tab */
+.ov { padding: 16px 20px 40px; max-width: 1100px; margin: 0 auto; }
+.ov-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.ov-facts > div { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--bg); }
+.ov-facts b { font-size: 24px; line-height: 1.1; }
+.ov-facts span { font-size: 12px; color: var(--muted); }
+.ov-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
+.ov-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0; }
+.ov-step { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 12px; padding: 12px 0;
+  border-top: 1px solid var(--border); }
+.ov-num { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 600;
+  font-size: 13px; background: var(--panel-2); color: var(--muted); border: 1px solid var(--border); }
+.ov-step.running .ov-num { background: var(--a-soft); color: var(--a); border-color: var(--a); }
+.ov-step.done .ov-num { background: var(--good-soft); color: var(--good); border-color: var(--good); }
+.ov-step.blocked .ov-num { background: var(--bad-soft); color: var(--bad); border-color: var(--bad); }
+.ov-step.skipped { opacity: .6; }
+.ov-what { padding: 6px 10px; border-left: 3px solid var(--s1); background: var(--panel-2); border-radius: 0 8px 8px 0; }
+.ov-sources { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 3px; }
+.ov-next { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.ov-next > button { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left;
+  cursor: pointer; font: inherit; color: var(--text); }
+.ov-next > button:hover { border-color: var(--s1); }
+button.link { background: none; border: 0; padding: 0; color: var(--s1); cursor: pointer; font: inherit; }
+button.link:hover { text-decoration: underline; }
+@media (max-width: 800px) { .ov-facts, .ov-two, .ov-next { grid-template-columns: 1fr 1fr; } }
