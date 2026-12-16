@@ -72,6 +72,7 @@ def setup() -> None:
     guards.record_checksums(conn)
     golden.seed_builtin(conn)
     golden.seed_corpus_sets(conn)
+    access.init_viewer(conn)  # read-only login for the raw-data viewer
     threading.Thread(target=load_filings, daemon=True).start()
 
 

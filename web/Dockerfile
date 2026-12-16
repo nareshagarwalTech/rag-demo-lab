@@ -13,7 +13,9 @@ COPY . .
 # The browser calls the API and Phoenix directly, so their URLs are baked in at build time.
 ARG NEXT_PUBLIC_API_URL=http://localhost:8000
 ARG NEXT_PUBLIC_PHOENIX_URL=http://localhost:6006
+ARG NEXT_PUBLIC_ADMINER_URL=http://localhost:8080
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL NEXT_PUBLIC_PHOENIX_URL=$NEXT_PUBLIC_PHOENIX_URL \
+    NEXT_PUBLIC_ADMINER_URL=$NEXT_PUBLIC_ADMINER_URL \
     NEXT_TELEMETRY_DISABLED=1
 RUN npm run build
 

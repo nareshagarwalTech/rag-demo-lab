@@ -76,10 +76,21 @@ services:
       args:
         NEXT_PUBLIC_API_URL: http://localhost:8000
         NEXT_PUBLIC_PHOENIX_URL: http://localhost:6006
+        NEXT_PUBLIC_ADMINER_URL: http://localhost:8080
     ports:
       - "127.0.0.1:3100:3000"   # 3100 on the Mac (3000 is often taken by other dev servers)
     depends_on:
       - api
+
+  adminer:
+    image: adminer:latest   # raw-data viewer; log in as lab_viewer (read-only, password in .env)
+    restart: unless-stopped
+    environment:
+      ADMINER_DEFAULT_SERVER: db
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      - db
 
 volumes:
   pgdata:

@@ -7,7 +7,7 @@ import BuildTab from "@/components/build/BuildTab";
 import InspectTab from "@/components/inspect/InspectTab";
 import DocumentsTab from "@/components/DocumentsTab";
 import ExperimentTab from "@/components/experiment/ExperimentTab";
-import { api, PHOENIX } from "@/lib/api";
+import { api, ADMINER, PHOENIX } from "@/lib/api";
 import type { Doc, Options } from "@/lib/types";
 
 type Tab = "overview" | "build" | "inspect" | "control" | "architecture" | "experiment" | "documents";
@@ -70,6 +70,8 @@ export default function Home() {
           ))}
         </nav>
         <span className="spacer" />
+        <a className="small" href={ADMINER} target="_blank" rel="noreferrer"
+          title="Browse the database tables as stored: documents, chunks (text, vector, access labels), audit log and more. Read-only login lab_viewer; its password is VIEWER_DB_PASSWORD in .env">Raw data ↗</a>
         <a className="small" href={PHOENIX} target="_blank" rel="noreferrer">Phoenix traces ↗</a>
         <button className="icon-btn" onClick={toggleTheme} title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}>
           {theme === "dark" ? "☀" : "☾"}

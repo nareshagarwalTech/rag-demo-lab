@@ -315,3 +315,31 @@ def labels_summary(conn) -> list[dict]:
                            ORDER BY access_groups::text, slug""").fetchall()
     return [{"doc": r[0], "title": r[1], "tenant": r[2], "groups": list(r[3]), "rule": r[4]} for r in rows]
 
+
+
+VIEWER_ROLE = "lab_viewer"
+
+
+def init_viewer(conn) -> None:
+    """A read-only login for the raw-data viewer (Adminer). It sees every row (BYPASSRLS: the point is
+    to look at what is stored, restricted rows included) and can change nothing. Created only when
+    VIEWER_DB_PASSWORD is set; the password is never logged."""
+    import os
+    from psycopg import sql
+    password = os.environ.get("VIEWER_DB_PASSWORD", "")
+    if not password:
+        return
+    conn.execute(f"""
+        DO $$ BEGIN
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{VIEWER_ROLE}') THEN
+            CREATE ROLE {VIEWER_ROLE} LOGIN NOSUPERUSER BYPASSRLS NOCREATEDB NOCREATEROLE;
+          END IF;
+        END $$;""")
+    conn.execute(sql.SQL("ALTER ROLE {} WITH LOGIN BYPASSRLS PASSWORD {}").format(
+        sql.Identifier(VIEWER_ROLE), sql.Literal(password)))
+    conn.execute(f"""
+        ALTER ROLE {VIEWER_ROLE} SET default_transaction_read_only = on;
+        GRANT CONNECT ON DATABASE rag TO {VIEWER_ROLE};
+        GRANT USAGE ON SCHEMA public TO {VIEWER_ROLE};
+        GRANT SELECT ON ALL TABLES IN SCHEMA public TO {VIEWER_ROLE};
+        ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO {VIEWER_ROLE};""")

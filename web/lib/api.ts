@@ -8,6 +8,8 @@ import type {
 
 export const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 export const PHOENIX = process.env.NEXT_PUBLIC_PHOENIX_URL || "http://localhost:6006";
+/** The raw-data viewer (Adminer), opened on the lab database with the read-only lab_viewer login. */
+export const ADMINER = (process.env.NEXT_PUBLIC_ADMINER_URL || "http://localhost:8080") + "/?pgsql=db&username=lab_viewer&db=rag&ns=public";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   let r: Response;
