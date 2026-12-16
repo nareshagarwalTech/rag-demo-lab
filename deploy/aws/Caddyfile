@@ -1,0 +1,22 @@
+# Template: scripts/deploy_aws.sh fills in __HOST__, __USER__ and __HASH__ into Caddyfile.live.
+# One address, HTTPS from Let's Encrypt, one username and password for everything.
+__HOST__ {
+	encode gzip
+	basic_auth {
+		__USER__ __HASH__
+	}
+	handle_path /api/* {
+		reverse_proxy api:8000 {
+			flush_interval -1   # stream answers as they arrive
+		}
+	}
+	handle /phoenix* {
+		reverse_proxy phoenix:6006
+	}
+	handle_path /db* {
+		reverse_proxy adminer:8080
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}

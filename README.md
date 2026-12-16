@@ -856,3 +856,26 @@ That second one is a ranking problem for hybrid search and reranking (M5, M6), n
   the modules whose shape is a loop or branch (M7 query transformation, M13 agentic RAG, M15 routing and
   CRAG), and LangChain/LangGraph can appear as one comparison module against the plain pipeline. Phoenix
   stays the tracing backend either way.
+
+## Raw data viewer
+
+The **Raw data ↗** link in the header opens [Adminer](https://www.adminer.org/) on the lab database
+(locally at http://localhost:8080). Log in as `lab_viewer`; the password is `VIEWER_DB_PASSWORD` in
+`.env`. The login is read-only (every transaction is read-only and it has SELECT only) and bypasses
+row-level security, so it shows every row as stored, restricted ones included. Useful tables:
+`documents` (one row per document, with its access label), `chunks` (text, heading, `embedding`
+vector, `tsv` keyword index, tenant and groups), `indexes`, `audit_log`, `answer_cache`, `runs`.
+
+## Running on AWS
+
+One EC2 machine runs the whole lab with `deploy/aws/docker-compose.aws.yml` on top of the normal
+Compose file. Caddy is the only service reachable from the internet: it serves HTTPS at
+`https://<ip-with-dashes>.sslip.io` and asks for one username and password before anything else.
+Everything sits under that one address: `/` the lab, `/api` the API, `/phoenix` traces, `/db` the
+raw data viewer. Ollama runs as a container there.
+
+    scripts/deploy_aws.sh <public-ip> <ssh-key-file>
+
+copies the code, `.env` and the current local database over SSH, installs Docker, renders the Caddy
+config and starts everything. The lab's password is kept in `deploy/aws/.secrets` on the Mac. Stop
+the machine when you're not demoing: stopped, only its disk and address are billed.

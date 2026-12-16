@@ -1,0 +1,49 @@
+# AWS override: docker compose -f docker-compose.yml -f deploy/aws/docker-compose.aws.yml up -d
+# One EC2 machine runs the whole lab. Caddy is the only thing reachable from the internet (80/443):
+# it adds HTTPS and a username and password, and serves everything under one address:
+#   /         the lab UI         /api      the lab API
+#   /phoenix  Phoenix traces     /db       Adminer (raw data, read-only login)
+# Ollama runs as a container here (on the Mac it runs natively for the GPU).
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./deploy/aws/Caddyfile.live:/etc/caddy/Caddyfile:ro   # rendered by scripts/deploy_aws.sh, not in git
+      - caddy-data:/data
+    depends_on: [web, api, phoenix, adminer]
+
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes: [ollama:/root/.ollama]
+
+  api:
+    restart: unless-stopped
+    environment:
+      OLLAMA_BASE_URL: http://ollama:11434
+      PHOENIX_PUBLIC_URL: /phoenix
+      CORS_ORIGINS: https://${LAB_HOST:-localhost}
+    depends_on: [ollama]
+
+  phoenix:
+    restart: unless-stopped
+    environment:
+      PHOENIX_HOST_ROOT_PATH: /phoenix   # served behind Caddy at /phoenix; Caddy's password protects it
+      PHOENIX_ROOT_URL: https://${LAB_HOST:-localhost}/phoenix
+
+  db:
+    restart: unless-stopped
+
+  web:
+    restart: unless-stopped
+    build:
+      args:
+        NEXT_PUBLIC_API_URL: /api
+        NEXT_PUBLIC_PHOENIX_URL: /phoenix
+        NEXT_PUBLIC_ADMINER_URL: /db
+
+volumes:
+  caddy-data:
+  ollama:
