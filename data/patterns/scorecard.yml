@@ -1,0 +1,243 @@
+# Pattern scorecard (Phase 5): each pattern beside the plain pipeline, on the data it is meant for.
+# POST /patterns/scorecard runs it; the stage 4 cards show the last run.
+suites:
+- pattern: Adaptive RAG
+  card: adaptive-rag
+  data: 'Policy desk: a general-knowledge question, a one-fact question, a two-fact question'
+  metric: contains
+  metric_label: answer correct (share)
+  cost_matters: true
+  base: {}
+  with:
+    adaptive: 'on'
+  base_label: same pipeline for every question
+  with_label: route per question
+  questions:
+  - q: What is 17 times 23?
+    expect:
+    - '391'
+  - q: How many paid sick days can a GitLab team member use?
+    expect:
+    - '25'
+  - q: How many weeks of paid parental leave does GitLab give, and how many paid sick days can a team member use?
+    expect_all:
+    - '16'
+    - '25'
+  why:
+    helped: The router sent the arithmetic question straight to the model (the strict pipeline refuses it for lack
+      of a passage) and gave the two-fact question a decomposed, deeper search.
+    'no': Each question got the path it needed either way; the router costs one small Claude Haiku call per question.
+    hurt: The router picked a path that missed the passage the plain pipeline found.
+- pattern: Corrective RAG (rewrite)
+  card: corrective-rag-crag
+  data: 'Policy desk: colloquial questions'
+  metric: contains
+  metric_label: answer correct (share)
+  base: {}
+  with:
+    crag: rewrite
+  base_label: plain search
+  with_label: grade, rewrite when nothing is relevant
+  questions:
+  - q: If I crash at a friend's place on a work trip instead of a hotel, can I expense anything?
+    expect:
+    - '50'
+  - q: I'm 6'7" - am I allowed to sit somewhere roomier on a flight?
+    expect:
+    - upgrade
+  - q: How much money do I get to set up my desk at home when I join?
+    expect:
+    - 1,500
+    - '1500'
+  - q: can I take my kid's birthday off without telling anyone ahead of time
+    expect:
+    - notice
+    - advance
+    - twice
+  why:
+    helped: For questions worded unlike the handbook, the grader found no relevant passage and the rewritten query
+      used the policy's own words.
+    'no': 'Plain search already found a relevant passage for these questions, so the grader kept it and never rewrote:
+      the pattern only costs a grading call here. It earns its keep on questions the corpus words very differently.'
+    hurt: The grader threw away a passage the answer needed.
+- pattern: Corrective RAG (web)
+  card: corrective-rag-crag
+  data: 'Policy desk: questions the handbook doesn''t cover'
+  metric: contains
+  metric_label: answer correct (share)
+  base: {}
+  with:
+    crag: web
+  base_label: handbook only
+  with_label: fall back to web search
+  questions:
+  - q: In what year was the Paris Agreement on climate change adopted?
+    expect:
+    - '2015'
+  - q: When did the EU AI Act enter into force?
+    expect:
+    - '2024'
+  - q: What is the official currency of Croatia?
+    expect:
+    - euro
+  why:
+    helped: 'No handbook passage was relevant, so the plain pipeline said it didn''t know; the web fallback answered
+      with sources. Cost: a Claude Sonnet call with web search per question.'
+    'no': Both answered the same way.
+    hurt: The web answer was wrong.
+- pattern: Self-check
+  card: self-check
+  data: Policy desk, loose prompt (the model may add its own knowledge)
+  metric: supported
+  metric_label: sentences supported by a passage (share)
+  base:
+    prompt_template: loose
+  with:
+    prompt_template: loose
+    self_check: 'on'
+  base_label: draft answer
+  with_label: checked and revised
+  questions:
+  - q: What does GitLab's parental leave policy include, and how does it compare with typical US employers?
+  - q: What is the home office stipend, and what should I buy with it?
+  - q: How does GitLab handle sick leave, and what are good practices for managers?
+  why:
+    helped: With a loose prompt the draft added claims from the model's own knowledge; the check found them and
+      the revision dropped them, so every sentence has a source.
+    'no': The drafts made no unsupported claims, so there was nothing to revise.
+    hurt: The revision dropped supported content.
+- pattern: GraphRAG (global)
+  card: graphrag-and-lazygraphrag
+  data: 'Theme explorer: 250 Wikipedia articles, questions about the whole collection'
+  metric: coverage
+  metric_label: judged better coverage (share of pairwise votes)
+  base:
+    corpus: themes
+  with:
+    corpus: themes
+    retriever: graph_global
+  base_label: vector search, top 5 chunks
+  with_label: community reports (map-reduce)
+  questions:
+  - q: What are the main themes across these articles?
+  - q: What are the main challenges renewable energy faces, according to these articles?
+  - q: Which countries come up most often across these articles, and in what roles?
+  why:
+    helped: 'Five chunks show five corners of the collection; the community reports summarise all of it, so the
+      answer covers more themes. The price is the index: entity extraction and reports for every chunk.'
+    'no': Both answers covered the collection about equally.
+    hurt: The reports were too general and lost concrete facts the chunks had.
+- pattern: LazyGraphRAG
+  card: graphrag-and-lazygraphrag
+  data: Theme explorer, the same questions
+  metric: coverage
+  metric_label: judged better coverage (share of pairwise votes)
+  base:
+    corpus: themes
+  with:
+    corpus: themes
+    retriever: graph_lazy
+  base_label: vector search, top 5 chunks
+  with_label: concept graph, communities summarised at query time
+  questions:
+  - q: What are the main themes across these articles?
+  - q: What are the main challenges renewable energy faces, according to these articles?
+  - q: Which countries come up most often across these articles, and in what roles?
+  why:
+    helped: Grouping 40 passages into the communities they fall in gives a broader answer than 5 chunks, with no
+      model calls at indexing (index cost $0).
+    'no': About the same coverage as plain search.
+    hurt: Pattern-based concepts grouped unrelated passages.
+- pattern: Agentic RAG
+  card: agentic-rag
+  data: 'HotpotQA: 10 multi-hop questions (8 bridge, 2 comparison)'
+  metric: f1
+  metric_label: token F1 of the short answer
+  base:
+    corpus: hotpot
+  with:
+    corpus: hotpot
+    agent: 'on'
+    agent_tools: search_read
+    agent_steps: 4
+  base_label: 'single shot: one search, top 5'
+  with_label: 'agent: search, read, search again (4 steps)'
+  questions:
+  - q: What government position was held by the woman who portrayed Corliss Archer in the film Kiss and Tell?
+    gold: Chief of Protocol
+  - q: What science fantasy young adult series, told in first person, has a set of companion books narrating the
+      stories of enslaved worlds and alien species?
+    gold: Animorphs
+  - q: The director of the romantic comedy "Big Stone Gap" is based in what New York city?
+    gold: Greenwich Village, New York City
+  - q: 2014 S/S is the debut album of a South Korean boy group that was formed by who?
+    gold: YG Entertainment
+  - q: Who was known by his stage name Aladin and helped organizations improve their performance as a consultant?
+    gold: Eenasul Fateh
+  - q: The arena where the Lewiston Maineiacs played their home games can seat how many people?
+    gold: 3,677 seated
+  - q: Who is older, Annie Morton or Terry Richardson?
+    gold: Terry Richardson
+  - q: What is the name of the fight song of the university whose main campus is in Lawrence, Kansas and whose branch
+      campuses are in the Kansas City metropolitan area?
+    gold: Kansas Song
+  - q: Were Scott Derrickson and Ed Wood of the same nationality?
+    gold: 'yes'
+  - q: Are the Laleli Mosque and Esma Sultan Mansion located in the same neighborhood?
+    gold: 'no'
+  why:
+    helped: A bridge question names something you must look up first; one search finds the first hop at best, while
+      the agent searches again for what it found. It costs several Claude Sonnet calls per question.
+    'no': One search already found both hops for most questions.
+    hurt: The agent stopped early or chased the wrong entity.
+- pattern: Structured RAG (SQL)
+  card: structured-rag-with-sql
+  data: Finance forecast table, as the finance persona
+  metric: contains
+  metric_label: exact figure in the answer (share)
+  persona: finance
+  base: {}
+  with:
+    sql_tool: 'on'
+  base_label: documents only
+  with_label: SQL over finance.forecast
+  questions:
+  - q: What is the Q4 2027 revenue forecast for EMEA?
+    expect:
+    - '26.9'
+  - q: What is the forecast APAC headcount in Q2 2027?
+    expect:
+    - '133'
+  - q: Which region has the lowest gross margin forecast in Q4 2027?
+    expect:
+    - Latin America
+  why:
+    helped: 'The numbers live in a table, not in any document: only the SQL step can reach them, and Postgres lets
+      only the finance role read it.'
+    'no': Both answered the same way.
+    hurt: The generated SQL was wrong.
+- pattern: Multimodal (page images)
+  card: multimodal-rag
+  data: Acme company overview with its org chart image
+  metric: contains
+  metric_label: answer correct (share)
+  base: {}
+  with:
+    modality: images
+  base_label: parsed text only
+  with_label: text plus the page image
+  questions:
+  - q: Who leads the Platform team at Acme, and how many people are in it?
+    expect:
+    - Natarajan
+  - q: How many people work in Acme's Engineering unit?
+    expect:
+    - '214'
+  - q: Who leads Security at Acme?
+    expect:
+    - Watanabe
+  why:
+    helped: The org chart's names and head counts are only in the image; the text says a chart exists but not what
+      it shows.
+    'no': The text already held these facts.
+    hurt: The model misread the image.

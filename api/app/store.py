@@ -164,7 +164,8 @@ def init_schema(conn: psycopg.Connection) -> None:
 
 # Which documents each use case searches. Uploads join the policy desk, as before Phase 2.
 # Globex (a second tenant) joins the policy desk too; row-level security keeps the tenants apart.
-CORPORA = {"policy": ("handbook", "acme", "upload", "globex"), "ops": ("ops",), "filings": ("filings",)}
+CORPORA = {"policy": ("handbook", "acme", "upload", "globex"), "ops": ("ops",), "filings": ("filings",),
+           "themes": ("themes",), "hotpot": ("hotpot",)}
 
 
 def corpus_docs(conn, corpus: str, planted: str = "off") -> list[str] | None:

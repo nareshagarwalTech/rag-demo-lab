@@ -74,6 +74,15 @@ class RunConfig:
     injection_scan: str = "off"  # off | on: flag and drop passages that carry instructions
     pii: str = "off"            # off | prompt (mask before the model call, by role) | ingest (mask when indexing)
     output_check: str = "off"   # off | on: strip links and markup, block a leaked canary
+    # Phase 5: specialised and agentic patterns (stage 4 cards)
+    adaptive: str = "off"       # off | on: pick no retrieval, one search or decomposition per question
+    crag: str = "off"           # off | rewrite | web: grade the passages; on weak evidence rewrite or search the web
+    self_check: str = "off"     # off | on: grade the draft's claims against the passages, revise unsupported ones
+    agent: str = "off"          # off | on: a tool-using loop (plan, search, read, search again, answer)
+    agent_steps: int = 4        # most tool calls the agent may make
+    agent_tools: str = "search"  # search | search_read | search_read_sql
+    sql_tool: str = "off"       # off | on: Claude writes SQL over the finance tables, run as the persona
+    modality: str = "text"      # text | images: send the retrieved document's page images to the model
 
     def with_overrides(self, **kw) -> "RunConfig":
         return replace(self, **{k: v for k, v in kw.items() if v is not None})

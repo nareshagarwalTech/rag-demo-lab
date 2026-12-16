@@ -357,7 +357,7 @@ class OutputGuard:
 
 # ---------------------------------------------------------------- poisoning: allow-list, checksums, snapshots
 
-APPROVED_SOURCES = ("handbook", "acme", "globex", "ops", "filings", "upload")
+APPROVED_SOURCES = ("handbook", "acme", "globex", "ops", "filings", "themes", "hotpot", "upload")
 POISON = {
     "slug": "acme__vacation-allowance",
     "source": "wiki-mirror",

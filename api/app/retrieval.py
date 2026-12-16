@@ -43,13 +43,18 @@ class Helper:
 
     def ask(self, purpose: str, system: str, user: str, max_tokens: int = 600) -> str:
         m = SETTINGS.helper_model
-        r = self.client.messages.create(model=m, max_tokens=max_tokens, system=system,
-                                        messages=[{"role": "user", "content": user}])
         pin, pout = PRICES.get(m, (0, 0))
-        cost = r.usage.input_tokens * pin / 1e6 + r.usage.output_tokens * pout / 1e6
-        self.calls.append({"purpose": purpose, "model": m, "input_tokens": r.usage.input_tokens,
-                           "output_tokens": r.usage.output_tokens, "cost_usd": round(cost, 6)})
-        return "".join(b.text for b in r.content if b.type == "text").strip()
+        for limit in (max_tokens, max_tokens * 4 + 1000):
+            r = self.client.messages.create(model=m, max_tokens=limit, system=system,
+                                            messages=[{"role": "user", "content": user}])
+            cost = r.usage.input_tokens * pin / 1e6 + r.usage.output_tokens * pout / 1e6
+            self.calls.append({"purpose": purpose, "model": m, "input_tokens": r.usage.input_tokens,
+                               "output_tokens": r.usage.output_tokens, "cost_usd": round(cost, 6)})
+            text = "".join(b.text for b in r.content if b.type == "text").strip()
+            # On a long input the model's thinking can use the whole budget and leave no reply: try once more
+            if text or r.stop_reason != "max_tokens":
+                return text
+        return text
 
     def ask_json(self, purpose: str, system: str, user: str, max_tokens: int = 600):
         txt = self.ask(purpose, system + "\nReply with JSON only, no prose and no code fence.", user, max_tokens)
@@ -231,7 +236,9 @@ def ensure_summaries(conn, embedder: OllamaEmbedder, corpus: str, docs: list[str
 
 RETRIEVERS = (("vector", "Dense vector"), ("keyword", "Keyword (Postgres full-text)"),
               ("hybrid", "Hybrid: vector + keyword, RRF"), ("splade", "Learned sparse (SPLADE)"),
-              ("hybrid_splade", "Hybrid: vector + SPLADE, RRF"))
+              ("hybrid_splade", "Hybrid: vector + SPLADE, RRF"), ("graph_local", "GraphRAG: local (entities and "
+              "neighbours)"), ("graph_global", "GraphRAG: global (community summaries)"),
+              ("graph_lazy", "LazyGraphRAG (communities summarised at query time)"))
 _DIST = {"cosine": ("<=>", "1 - ({d})"), "l2": ("<->", "-({d})"), "ip": ("<#>", "-({d})")}
 _COLS = "c.id, d.slug, d.title, d.url, c.heading, c.text, c.page, c.context, c.tenant, c.access_groups, c.doc_id, c.ord"
 
@@ -247,7 +254,8 @@ class Retriever:
     OPTIONS = (
         Option("corpus", "Corpus", "Which use case's documents to search",
                choices=(("policy", "Policy desk (handbook + Acme)"), ("ops", "Ops copilot (Kubernetes + runbooks)"),
-                        ("filings", "Filings analyst (10-K PDFs)"), ("all", "All documents"))),
+                        ("filings", "Filings analyst (10-K PDFs)"), ("themes", "Theme explorer (250 Wikipedia "
+                        "articles)"), ("hotpot", "HotpotQA (multi-hop Wikipedia paragraphs)"), ("all", "All documents"))),
         Option("context_mode", "Context", "What Claude gets: retrieved passages (RAG), nothing (its own "
                "knowledge), or whole documents (long context)",
                choices=(("rag", "RAG: retrieved passages"), ("none", "No RAG: model knowledge only"),

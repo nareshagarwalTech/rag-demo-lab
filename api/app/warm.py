@@ -64,6 +64,18 @@ def main() -> None:
         httpx.post("http://localhost:8000/map", json={"persona": "employee", "options": {"corpus": corpus},
                                                       "questions": []}, timeout=900).raise_for_status()
     print(f"map     policy and ops fitted {time.time() - t:6.1f}s", flush=True)
+    t = time.monotonic()
+    for mode in ("lazy", "local", "global"):  # graphs are cached in the API process too; extraction is in the DB
+        job = httpx.post("http://localhost:8000/graph/build", json={"corpus": "themes", "persona": "employee",
+                                                                     "mode": mode}, timeout=60).json()
+        while True:
+            j = httpx.get(f"http://localhost:8000/jobs/{job['id']}", timeout=60).json()
+            if j["status"] != "running":
+                break
+            time.sleep(3)
+        r = j.get("result") or {}
+        print(f"graph   themes {mode:6} {r.get('nodes_total', '?')} nodes, {r.get('communities_total', '?')} communities, "
+              f"index cost ${r.get('index_cost_usd', 0):.2f} {j['status']} {time.monotonic() - t:6.1f}s", flush=True)
     print(f"warm in {time.time() - t0:.0f}s", flush=True)
 
 

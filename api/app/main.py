@@ -32,9 +32,11 @@ app = FastAPI(title="RAG demo lab", version="0.3.0")
 from .lab import router as lab_router  # noqa: E402  (Phase 2 card endpoints)
 from .evalviews import router as evalviews_router  # noqa: E402  (Phase 3, stage 6 cards)
 from .guardviews import router as guardviews_router  # noqa: E402  (Phase 4, stage 7 cards)
+from .patternviews import router as patternviews_router  # noqa: E402  (Phase 5, stage 4 cards)
 app.include_router(lab_router)
 app.include_router(evalviews_router)
 app.include_router(guardviews_router)
+app.include_router(patternviews_router)
 app.add_middleware(CORSMiddleware, allow_origins=SETTINGS.cors_origins.split(","),
                    allow_methods=["*"], allow_headers=["*"])
 
@@ -91,6 +93,14 @@ class ConfigIn(BaseModel):
     injection_scan: str | None = None
     pii: str | None = None
     output_check: str | None = None
+    adaptive: str | None = None
+    crag: str | None = None
+    self_check: str | None = None
+    agent: str | None = None
+    agent_steps: int | None = None
+    agent_tools: str | None = None
+    sql_tool: str | None = None
+    modality: str | None = None
 
     def to_config(self) -> RunConfig:
         """Checked against the settings each stage declares (see GET /stages)."""

@@ -8,6 +8,7 @@ import Inspector from "./Inspector";
 import MeasurePanel from "./MeasurePanel";
 import { GoldenPanel, JudgePanel, MetricsPanel } from "./Stage6Panels";
 import { ForgetPanel, PoisonPanel, RedTeamPanel } from "./Stage7Panels";
+import { ScorecardPanel } from "./Stage4Panels";
 import OptionsDrawer from "./OptionsDrawer";
 import RunColumn, { type Run, type StageState } from "./RunColumn";
 
@@ -227,6 +228,7 @@ export default function ControlRoom() {
         {card && kind === "poison" && <PoisonPanel />}
         {card && kind === "forget" && <ForgetPanel />}
         {card && kind === "redteam" && <RedTeamPanel />}
+        {card && card.scorecard && concept && <ScorecardPanel cardId={concept.id} />}
 
         {asks && (
           <div className="row">

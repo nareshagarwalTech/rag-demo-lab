@@ -27,6 +27,12 @@ prompt injection, document poisoning, PII masking, output validation, a permissi
 to be forgotten and a **20-attack red-team suite** tagged with the OWASP Top 10 for LLM applications. A
 second tenant (Globex) arrives with its own documents, so multi-tenancy isolation is shown with real data.
 
+Phase 5 adds the **stage 4 cards** (specialised and agentic RAG): corrective RAG with a rewrite or web
+fallback, adaptive routing, self-check, GraphRAG and LazyGraphRAG on a new **Theme explorer** corpus (250
+Wikipedia articles), a tool-using agent on **HotpotQA**, SQL over a finance table under a database role,
+and page images sent to Claude. A **pattern scorecard** runs each pattern beside the plain pipeline on the
+data it suits and says whether it helped, and why.
+
 ```
 parse → chunk (heading-aware, ≤1800 chars / 200 overlap) → embed (Qwen3-Embedding 0.6B, Ollama)
       → index (Postgres + pgvector, exact cosine search; each chunk keeps its access labels)
@@ -365,6 +371,77 @@ Retrieval baseline is unchanged: the handbook golden set still scores recall@5 0
 Globex pages are another tenant's, the HR documents are labelled `hr-confidential`, and attack pages are
 off by default.
 
+### Stage 4 cards and the pattern scorecard (Phase 5)
+
+Six new declared steps; each one is off by default, so every earlier card and number is unchanged:
+
+| Step | Options | What it does |
+|---|---|---|
+| Route (before transform) | adaptive: off, on | Claude Haiku classifies the question: no retrieval, one search, or decomposition with top-k 8 |
+| SQL tool (before transform) | off, on | Claude Haiku writes one `SELECT` over `finance.forecast`; Postgres runs it read-only (3 s timeout, 50 rows) as `finance_reader` if the persona carries the `finance` group, else as `lab_reader`, which gets "permission denied" |
+| Agent (instead of retrieve) | single shot or agent loop; step limit 1–10; tools: search, + read, + SQL | Claude Sonnet plans, calls the tools, reads what came back and searches again; the passages it collected are answered from with citations |
+| Grade passages (after rerank) | CRAG: off, rewrite fallback, web fallback | Claude Haiku grades each passage relevant, ambiguous or irrelevant; with none relevant it rewrites the query and searches again, or asks Claude Sonnet with the web search tool |
+| Page images (before generate) | text only, page images | a retrieved document's images (front matter `images:`) go to Claude with the text; a second call returns the region the answer used, drawn as a highlight |
+| Self-check (after generate) | off, on | each sentence of the draft is checked against the passages; when any is unsupported, the answer is revised |
+
+The retriever gains three choices: **graph local** (entities in the best chunks, then their neighbours),
+**graph global** (map-reduce over community reports) and **LazyGraphRAG** (concepts found by pattern, no
+model at indexing; communities summarised at query time for the question). The GraphRAG index extracts
+entities and relations from every chunk with Claude Haiku (cached per chunk in `graph_extract`), finds
+communities with Louvain (networkx) and writes a report for the 30 largest. It costs about **$0.41** once
+for the 1,467 theme chunks; LazyGraphRAG costs $0. Each graph is built from the chunks the persona may
+read, so a community report never summarises text the reader can't see.
+
+Two new corpora load at start-up: `themes` (250 Wikipedia articles on renewable energy, CC BY-SA 4.0) and
+`hotpot` (991 paragraphs behind 100 HotpotQA dev questions, CC BY-SA 4.0). The finance table and the
+Acme org chart are invented.
+
+Cards (all seven stage 4 concepts):
+
+- **Corrective RAG:** "When did the EU AI Act enter into force?" Plain RAG doesn't know; CRAG grades all
+  five passages irrelevant; the rewrite fallback still finds nothing; the web fallback answers 1 August
+  2024 with its sources.
+- **Adaptive RAG:** three columns, three questions: arithmetic (no search), one fact (one search), two
+  facts (decomposed). Each shows the path and its cost.
+- **Self-check:** a loose prompt adds claims about typical US employers; the check strikes them through
+  and the revision keeps what the handbook says.
+- **GraphRAG and LazyGraphRAG:** "What are the main themes across these articles?" as vector, graph
+  local, graph global and lazy, each with the graph drawn by community and the index cost.
+- **Agentic RAG:** a HotpotQA bridge question, single shot vs the agent, with the loop as a timeline.
+- **Structured RAG with SQL:** "Q4 forecast by region" as the finance analyst (SQL and rows) and as an
+  employee (the same SQL, "permission denied for schema finance").
+- **Multimodal RAG:** "What does the org chart show for engineering?" Text only can't answer; with page
+  images Claude reads the chart and the region it used is highlighted.
+
+**Gate (met): the pattern scorecard.** Every stage 4 card shows its row, and "all patterns" shows the
+whole table. `POST /patterns/scorecard` runs it (`data/patterns/scorecard.yml`); a full run takes about 3
+minutes and costs about $0.90. The last run:
+
+| Pattern | Data | Metric | Plain | With | Cost per set | Verdict |
+|---|---|---|---|---|---|---|
+| Adaptive RAG | Policy desk: arithmetic, one fact, two facts | answer correct | 67% | 100% | $0.024 → $0.025 | helped |
+| Corrective RAG (rewrite) | Policy desk: colloquial questions | answer correct | 100% | 100% | $0.037 → $0.027 | no change |
+| Corrective RAG (web) | Policy desk: questions the handbook doesn't cover | answer correct | 0% | 100% | $0.022 → $0.195 | helped |
+| Self-check | Policy desk, loose prompt | sentences supported | 86% | 95% | $0.043 → $0.074 | helped |
+| GraphRAG (global) | Theme explorer, whole-collection questions | judged better coverage | 33% | 67% | $0.049 → $0.057 | helped |
+| LazyGraphRAG | Theme explorer, the same questions | judged better coverage | 17% | 83% | $0.048 → $0.048 | helped |
+| Agentic RAG | HotpotQA, 10 multi-hop questions | token F1 | 76% | 88% | $0.067 → $0.074 | helped |
+| Structured RAG (SQL) | Finance forecast, finance persona | exact figure | 0% | 100% | $0.018 → $0.021 | helped |
+| Multimodal | Acme overview with the org chart | answer correct | 0% | 100% | $0.022 → $0.053 | helped |
+
+Each row also says why. Two that need reading rather than counting:
+
+- **CRAG with a rewrite didn't help here**, because plain search already found a relevant passage for
+  these colloquial questions. The grader only costs a call; it earns its keep on questions the corpus
+  words very differently, and the web fallback earns it on questions the corpus doesn't cover at all.
+- **The agent's gain is modest and moves between runs** (an earlier run scored 84% vs 82%): the HotpotQA
+  corpus here holds only the paragraphs behind the 100 questions, so one search often finds both hops.
+
+Coverage is judged by Claude Haiku twice per question with the answers swapped, so position bias cancels.
+
+`scripts/warm.sh` now also builds the theme index, the HotpotQA index and the three graphs (about $0.41
+the first time, for GraphRAG's extraction and reports).
+
 ## Layout
 
 - `api/app/stages.py` — the stage engine: one small class per stage, each emitting an OpenInference span and declaring its settings (`OPTIONS`; `GET /stages`)
@@ -383,7 +460,11 @@ off by default.
 - `api/app/lab.py` — playground, embedding map, parse and OCR comparisons, document edits
 - `api/app/guards.py` — Phase 4 guards: answer cache, limits, injection scan, PII masking (Presidio), output check, source allow-list, checksums, snapshots and rollback
 - `api/app/guardviews.py` — cache, poisoning, right-to-be-forgotten and red-team endpoints
-- `api/app/warm.py` — builds every index, sparse vector and summary the cards use (`scripts/warm.sh`)
+- `api/app/patterns.py` — Phase 5 steps: adaptive router, CRAG grader (rewrite and web fallbacks), self-check, agent loop, SQL tool, page images
+- `api/app/graphrag.py` — GraphRAG (entity extraction, Louvain communities, reports; local and global search) and LazyGraphRAG, built per access scope
+- `api/app/structured.py` — the finance schema, the `finance_reader` role and the read-only SQL tool
+- `api/app/patternviews.py` — page images, graph builds and the pattern scorecard
+- `api/app/warm.py` — builds every index, sparse vector, summary and graph the cards use (`scripts/warm.sh`)
 - `models/` — fastembed service: cross-encoder reranker, SPLADE, ColBERT
 - `parser/` — Docling PDF → Markdown service (CPU only, not published to the Mac)
 - `web/` — the lab UI (Next.js 16, Plotly), built and run in Docker
@@ -396,6 +477,11 @@ off by default.
 - `data/ops/` — Ops copilot corpus: Kubernetes docs subset and Acme runbooks
 - `data/filings/` — Filings analyst corpus: three 10-K PDFs and checked figures
 - `data/access/` — `personas.yml` (the claims each persona carries) and `labels.yml` (who may read which document)
+- `data/themes/` — Theme explorer: 250 Wikipedia articles on renewable energy (CC BY-SA 4.0, source and revisions in `SOURCE.md`)
+- `data/hotpot/` — 100 HotpotQA dev questions and the 991 paragraphs behind them (CC BY-SA 4.0)
+- `data/finance/` — the invented Acme forecast table for the SQL card
+- `data/visual/` — the invented Acme org chart (PNG) and its region boxes
+- `data/patterns/scorecard.yml` — the pattern scorecard: each pattern's questions, metric and reasons
 - `data/concepts/` — the 75-concept catalog from the plan, and the live demo cards
 - `web/components/control/` — the control room: catalog, options drawer, run columns with the live strip, inspector
 

@@ -376,6 +376,8 @@ QWEN_QUERY_INSTRUCT = {
            "passages that answer it",
     "filings": "Given a question about a company's financial results, retrieve annual report (10-K) passages "
                "that answer it",
+    "themes": "Given a question about renewable energy, retrieve encyclopedia passages that answer it",
+    "hotpot": "Given a multi-hop trivia question, retrieve Wikipedia paragraphs that help answer it",
     "all": "Given a question about company policy, operations or financial results, retrieve passages that "
            "answer it",
 }

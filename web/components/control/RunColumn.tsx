@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { PatternView } from "./Stage4Panels";
 import { api, fmtMs, fmtUsd, shortModel } from "@/lib/api";
 import type { Citation, ControlResult, Persona, RunSettings, StageSchema, StageStatus } from "@/lib/types";
 import { AnswerText } from "../RunResult";
@@ -84,6 +85,7 @@ export default function RunColumn({ run, stages, focus, explain, selected, onSel
             ) : null}
           </div>
           <GuardPills r={r} />
+          <PatternView pat={r.patterns} />
           {r.generation?.refused_by_threshold && r.generation.nearest?.length ? (
             <div className="tiny col" style={{ gap: 2 }}>
               <span className="muted">Nearest sources (not sent to the model):</span>

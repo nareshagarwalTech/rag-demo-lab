@@ -665,6 +665,166 @@ cards:
       Retrieved chunks carry text around the answer. Trimming them cuts cost and noise, at the risk of cutting
       context a careful answer needed.
 
+  # ------------------------------------------------------------------ Phase 5, stage 4: specialised and agentic RAG
+  corrective-rag-crag:
+    phase_built: 5
+    scorecard: true
+    question: When did the EU AI Act enter into force?
+    personas: [employee]
+    variants:
+      - label: Plain RAG
+        options: {crag: "off"}
+      - label: CRAG, rewrite fallback
+        options: {crag: rewrite}
+      - label: CRAG, web fallback
+        options: {crag: web}
+    options: {}
+    focus: [retrieve, grade]
+    inspector: retrieved
+    watch: >-
+      The handbook has nothing on the EU AI Act. Plain RAG says it doesn't know. With CRAG each passage gets a
+      grade (all irrelevant here); the rewrite fallback searches again with better words and still finds nothing,
+      while the web fallback answers "1 August 2024" with its sources, at several times the cost of the plain run.
+    explain: >-
+      Corrective RAG checks the evidence before trusting it. A small model grades every retrieved passage; when none
+      is relevant the pipeline does something about it instead of answering from weak context: it rewrites the
+      query, or goes to the web. The grades are also a free signal for monitoring retrieval quality.
+  adaptive-rag:
+    phase_built: 5
+    scorecard: true
+    question: What is 17 times 23?
+    personas: [employee]
+    variants:
+      - label: Trivial
+        question: What is 17 times 23?
+        options: {adaptive: "on"}
+      - label: One step
+        question: How many paid sick days can a GitLab team member use?
+        options: {adaptive: "on"}
+      - label: Multi-hop
+        question: How many weeks of paid parental leave does GitLab give, and how many paid sick days can a team member use?
+        options: {adaptive: "on"}
+    options: {}
+    focus: [route, transform, retrieve]
+    inspector: retrieved
+    watch: >-
+      Each column shows the path the router chose and what it cost: no search for the arithmetic, one search for the
+      sick days, and decomposition with a deeper search for the two-part question. Without the router, the strict
+      pipeline refuses the arithmetic because no passage states it.
+    explain: >-
+      Adaptive RAG spends retrieval where it is needed. A cheap classifier routes each question: no retrieval,
+      one search, or a multi-step search. Easy questions get faster and cheaper; hard ones get more effort.
+  self-check:
+    phase_built: 5
+    scorecard: true
+    question: What does GitLab's parental leave policy include, and how does it compare with typical US employers?
+    personas: [employee]
+    variants:
+      - label: Loose prompt, no check
+        options: {prompt_template: loose, self_check: "off"}
+      - label: Loose prompt, self-check
+        options: {prompt_template: loose, self_check: "on"}
+    options: {}
+    focus: [generate, self_check]
+    inspector: retrieved
+    watch: >-
+      The loose prompt lets the model add what it knows about US employers, which no passage supports. With
+      self-check on, the draft is graded sentence by sentence; the unsupported sentences are struck through and the
+      answer shown is the revision, which keeps only what the handbook says.
+    explain: >-
+      Self-check adds a verification pass after generation: grade each claim against the passages, then revise.
+      It costs a second call and adds latency, and it catches claims the model brought from its own knowledge.
+  graphrag-and-lazygraphrag:
+    phase_built: 5
+    scorecard: true
+    question: What are the main themes across these articles?
+    personas: [employee]
+    variants:
+      - label: Vector search
+        options: {corpus: themes, retriever: vector}
+      - label: Graph local
+        options: {corpus: themes, retriever: graph_local}
+      - label: Graph global
+        options: {corpus: themes, retriever: graph_global}
+      - label: LazyGraphRAG
+        options: {corpus: themes, retriever: graph_lazy}
+    options: {}
+    focus: [retrieve, generate]
+    inspector: retrieved
+    watch: >-
+      Vector search answers a whole-collection question from five chunks. Graph global answers from community
+      reports covering all 250 articles. Each column shows the graph (coloured by community) and the index cost:
+      about $0.41 of Claude Haiku calls for GraphRAG, $0 for LazyGraphRAG, which summarises only the communities
+      the question touches, at query time. The graph is built from the chunks the persona may read.
+    explain: >-
+      GraphRAG extracts entities and relations, groups them into communities and summarises each one, so questions
+      about a whole collection can be answered from summaries instead of a handful of chunks. LazyGraphRAG skips the
+      costly indexing and does the summarising at query time.
+  agentic-rag:
+    phase_built: 5
+    scorecard: true
+    question: "What government position was held by the woman who portrayed Corliss Archer in the film Kiss and Tell?"
+    personas: [employee]
+    variants:
+      - label: Single shot
+        options: {corpus: hotpot, agent: "off"}
+      - label: Agent loop
+        options: {corpus: hotpot, agent: "on", agent_tools: search_read, agent_steps: 4}
+    options: {}
+    focus: [agent, retrieve, generate]
+    inspector: retrieved
+    watch: >-
+      A HotpotQA bridge question: first find who played Corliss Archer, then what government post she held. The
+      agent column shows the loop: a plan, a search, a second search for what it found, then the answer (Chief of
+      Protocol). Set the step limit to 1 to see it stop early. The scorecard compares both over ten questions;
+      on this small corpus one search often finds both hops, so the gain is modest and varies between runs.
+    explain: >-
+      Agentic RAG lets the model drive retrieval: it decides what to search, reads the results and searches again,
+      up to a step limit, with tools you choose. It handles multi-hop questions at the price of several model calls
+      and a less predictable path.
+  structured-rag-with-sql:
+    phase_built: 5
+    scorecard: true
+    question: What is the Q4 2027 revenue forecast by region?
+    personas: [finance, employee]
+    variants:
+      - label: Finance analyst
+        persona: finance
+        options: {sql_tool: "on"}
+      - label: Employee
+        persona: employee
+        options: {sql_tool: "on"}
+    options: {}
+    focus: [sql, generate]
+    inspector: retrieved
+    watch: >-
+      Claude writes one SELECT over finance.forecast and Postgres runs it as the persona. The finance analyst gets
+      the SQL and four rows (North America 48.3, EMEA 26.9, APAC 15.6, Latin America 5.6 million USD); the
+      employee's identical query fails with "permission denied for schema finance".
+    explain: >-
+      Structured RAG answers from tables with a query instead of text chunks: exact numbers, aggregations and
+      filters. The query runs read-only, with a timeout and a row cap, under a database role, so access control
+      stays in the database exactly as it does for documents.
+  multimodal-rag:
+    phase_built: 5
+    scorecard: true
+    question: What does the org chart show for engineering?
+    personas: [employee]
+    variants:
+      - label: Text only
+        options: {modality: text}
+      - label: Page images
+        options: {modality: images}
+    options: {}
+    focus: [vision, generate]
+    inspector: retrieved
+    watch: >-
+      The company overview says an org chart exists, but its text doesn't say what the chart shows. Text only can't
+      answer; with page images, Claude reads the chart (CTO Daniel Brandt, 214 people; Platform, Applications, SRE
+      and Security teams) and the highlight marks the region it used.
+    explain: >-
+      Multimodal RAG sends page images (charts, scans, diagrams) with the parsed text, so facts that exist only
+      visually can be used. An image costs about 1,600 input tokens, so it is sent only when a retrieved page has one.
   # ------------------------------------------------------------------ Phase 3, stage 5: generation, context and citations
 
   prompt-assembly-and-grounding:

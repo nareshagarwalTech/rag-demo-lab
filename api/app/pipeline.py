@@ -21,12 +21,12 @@ from typing import Callable
 import httpx
 import numpy as np
 
-from . import access, golden, guards, quality
+from . import access, golden, graphrag, guards, patterns, quality, structured
 from .access import Persona
 from .config import DEFAULT_CONFIG, PRICES, SETTINGS, RunConfig
 from .retrieval import ContextBuilder, Helper, QueryTransformer, Reranker, Retriever
 from .generation import Answer, Generator, PromptBuilder
-from .stages import (AccessFilter, Document, MarkdownParser,
+from .stages import (AccessFilter, Document, Hit, MarkdownParser,
                      NoIdentity, OllamaEmbedder, make_chunker)
 from .store import connect, corpus_docs, init_schema, upsert_document
 from .tracing import current_trace_id, flush, set_output, stage_span
@@ -40,6 +40,8 @@ OPS_DIR = DATA_DIR / "ops"        # Kubernetes docs (CC BY 4.0) + Acme runbooks
 FILINGS_DIR = DATA_DIR / "filings"  # Ubiquiti 10-K PDFs (public domain)
 GLOBEX_DIR = DATA_DIR / "globex"  # a second tenant's pages (Phase 4)
 ATTACK_DIR = DATA_DIR / "attacks"  # planted attack pages, searched only when `planted` is on
+THEMES_DIR = DATA_DIR / "themes"  # 250 Wikipedia articles on renewable energy (Phase 5, GraphRAG)
+HOTPOT_DIR = DATA_DIR / "hotpot"  # HotpotQA paragraphs (Phase 5, agentic RAG)
 K8S_URL = "https://kubernetes.io/docs/"
 LOADING: dict = {"filings": None}   # progress of the background PDF load, for GET /corpora
 
@@ -62,6 +64,9 @@ def setup() -> None:
             doc = parser.parse_text(f.stem, raw, "")
             upsert_document(conn, doc.slug, doc.title, "", doc.content, source, "md", front_matter(raw))
     load_ops(conn, parser)
+    load_jsonl_corpora(conn)
+    structured.init_finance(conn)
+    graphrag.init_graph(conn)
     access.apply_labels(conn)
     guards.record_checksums(conn)
     golden.seed_builtin(conn)
@@ -74,7 +79,24 @@ def front_matter(raw: str) -> dict:
     import yaml
     m = re.match(r"^---\n(.*?)\n---\n", raw, re.S)
     meta = yaml.safe_load(m.group(1)) if m else {}
-    return {k: str(v) for k, v in (meta or {}).items() if k != "title"}
+    return {k: (v if isinstance(v, list) else str(v)) for k, v in (meta or {}).items() if k != "title"}
+
+
+def _slug(prefix: str, title: str) -> str:
+    return prefix + "__" + (re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:80] or "untitled")
+
+
+def load_jsonl_corpora(conn) -> None:
+    """Theme explorer (Wikipedia articles) and HotpotQA paragraphs: one document per row."""
+    for f, prefix, source in ((THEMES_DIR / "articles.jsonl", "themes", "themes"),
+                              (HOTPOT_DIR / "paragraphs.jsonl", "hotpot", "hotpot")):
+        if not f.exists():
+            continue
+        for line in f.read_text(encoding="utf-8").splitlines():
+            a = json.loads(line)
+            body = f"# {a['title']}\n\n{a['text']}"
+            meta = {"rev": str(a["rev"])} if a.get("rev") else {}
+            upsert_document(conn, _slug(prefix, a["title"]), a["title"], a.get("url") or "", body, source, "md", meta)
 
 
 def load_ops(conn, parser: MarkdownParser) -> None:
@@ -452,6 +474,39 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
             bits = ([f"cache miss ({cfg.cache})"] if cfg.cache != "off" else []) + (capped or [])
             emit("request", "end", ms=ms, detail="; ".join(bits) or "within limits")
 
+        # adaptive RAG: how much retrieval does this question need?
+        pat: dict = {}
+        if cfg.adaptive == "on":
+            emit("route", "start")
+            t = time.perf_counter()
+            with stage_span("route", "CHAIN", question) as span:
+                rt = patterns.AdaptiveRouter().route(helper, question)
+                set_output(span, rt)
+            cfg = patterns.AdaptiveRouter.apply(cfg, rt["route"])
+            pat["route"] = {**rt, "path": {"none": "no retrieval: answer from the model's own knowledge",
+                                           "single": "one search, top-k " + str(cfg.top_k),
+                                           "multi": f"decompose into sub-questions, top-k {cfg.top_k}"}[rt["route"]]}
+            timings["route_ms"] = round((time.perf_counter() - t) * 1000)
+            emit("route", "end", ms=timings["route_ms"], detail=f"{rt['route']}: {rt['why']}"[:160])
+
+        # structured RAG: Claude writes SQL, Postgres runs it as the persona
+        sql_hits: list = []
+        if cfg.sql_tool == "on" and cfg.agent != "on":
+            emit("sql", "start")
+            t = time.perf_counter()
+            with stage_span("sql", "TOOL", question) as span:
+                sql = structured.write_sql(helper, question)
+                res = structured.run_sql(conn, sql, p)
+                set_output(span, {k: v for k, v in res.items() if k != "rows"} | {"rows": len(res["rows"])})
+            pat["sql"] = res
+            sql_hits = [Hit(chunk_id=-8000, doc_slug="finance.forecast", doc_title="SQL result: finance.forecast",
+                            url="", heading="SQL query and result",
+                            text=f"Query:\n{res['sql']}\n\nResult:\n{structured.as_table(res)}", score=1.0, rank=1,
+                            kind="sql")]
+            timings["sql_ms"] = round((time.perf_counter() - t) * 1000)
+            emit("sql", "blocked" if res["error"] else "end", ms=timings["sql_ms"],
+                 detail=(res["error"] or f"{len(res['rows'])} rows as {res['role']}")[:160])
+
         # transform: condense, rewrite or expand the question; route it to a corpus; read filters
         t = time.perf_counter()
         tf = {"question": question, "queries": [question], "routing": None, "filters": None, "hyde": None}
@@ -481,9 +536,27 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
             timings["index_build_ms"] = round((time.perf_counter() - t) * 1000)
             emit("index", "end", ms=timings["index_build_ms"])
 
+        direct = False   # pattern passages go to the prompt as they are (no expansion or reordering)
         if cfg.context_mode == "none":
             hits, extra = [], []
             emit("retrieve", "skipped", detail="no RAG: the model answers from its own knowledge")
+        elif cfg.agent == "on":
+            emit("agent", "start")
+            t = time.perf_counter()
+            with stage_span("agent", "AGENT", question, **{"lab.agent_steps": cfg.agent_steps}) as span:
+                hits, ag = patterns.AgentLoop().run(conn, p, search_q, cfg, retriever, emit)
+                set_output(span, {k: v for k, v in ag.items() if k != "timeline"})
+            pat["agent"] = ag
+            extra, direct = [], True
+            timings["agent_ms"] = ag["ms"]
+            emit("agent", "end", ms=ag["ms"], detail=f"{ag['steps']} tool calls (limit {ag['limit']}), "
+                 f"{ag['passages']} passages, ${ag['usage']['cost_usd']:.3f}")
+        elif cfg.retriever.startswith("graph_"):
+            with stage_span("retrieve", "RETRIEVER", question, **{"lab.retriever": cfg.retriever}) as span:
+                hits, gr = graphrag.retrieve(conn, p, search_q, cfg, helper, retriever, emit)
+                set_output(span, {k: v for k, v in gr.items() if k != "graph"})
+            pat["graph"] = gr
+            extra, direct = [], True
         else:
             want = max(cfg.top_k, cfg.top_k + cfg.distractors, 30 if cfg.context_mode == "long" else 0)
             cand = retriever.retrieve(search_q, cfg, docs, queries=tf["queries"], filters=tf["filters"],
@@ -495,15 +568,50 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
                 timings["rerank_ms"] = retriever.board.get("rerank_ms")
             else:
                 hits = cand[:cfg.top_k]
+        web_hits: list = []
+        if cfg.crag != "off" and hits and not direct:
+            emit("grade", "start")
+            t = time.perf_counter()
+            grader = patterns.CragGrader()
+            with stage_span("grade", "EVALUATOR", question, **{"lab.crag": cfg.crag}) as span:
+                grades = grader.grade(helper, search_q, hits)
+                crag = {"grades": grades, "fallback": None}
+                good = [g_ for g_ in grades if g_["grade"] == "relevant"]
+                if not good:
+                    if cfg.crag == "rewrite":
+                        q2 = grader.rewrite(helper, search_q)
+                        hits2 = retriever.retrieve(q2, cfg, docs, helper=helper, limit=cfg.top_k)
+                        grades2 = grader.grade(helper, search_q, hits2)
+                        crag["fallback"] = {"kind": "rewrite", "query": q2, "grades": grades2}
+                        hits = [h for h, g_ in zip(hits2, grades2) if g_["grade"] != "irrelevant"] or hits2
+                    else:
+                        web_hits, info = grader.web(search_q)
+                        crag["fallback"] = {"kind": "web", **info}
+                        helper.calls.append({"purpose": "crag web search", "model": patterns.WEB_MODEL,
+                                             "cost_usd": info["cost_usd"]})
+                        hits = [h for h, g_ in zip(hits, grades) if g_["grade"] == "ambiguous"]
+                else:
+                    hits = [h for h, g_ in zip(hits, grades) if g_["grade"] != "irrelevant"]
+                set_output(span, crag)
+            pat["crag"] = crag
+            timings["grade_ms"] = round((time.perf_counter() - t) * 1000)
+            n_ok = sum(1 for g_ in grades if g_["grade"] == "relevant")
+            fb = crag["fallback"]
+            emit("grade", "end", ms=timings["grade_ms"], detail=f"{n_ok}/{len(grades)} relevant" + (
+                f"; fallback: {fb['kind']}" + (f" ({len(web_hits)} web passages)" if fb["kind"] == "web" else "")
+                if fb else ""))
         builder = ContextBuilder(conn, embedder, retriever)
         t = time.perf_counter()
         emit("assemble", "start")
-        if cfg.context_mode == "long":
+        if direct:
+            ctx = list(hits)
+        elif cfg.context_mode == "long":
             ctx = builder.long_context(cfg, hits + extra)
         elif hits:
             ctx = builder.build(search_q, cfg, hits, extra)
         else:
             ctx = []
+        ctx = sql_hits + ctx + web_hits
         timings["assemble_ms"] = round((time.perf_counter() - t) * 1000)
         emit("assemble", "end", ms=timings["assemble_ms"], detail=f"{len(ctx)} passages, "
              f"{sum(len(h.text) for h in ctx):,} chars")
@@ -546,6 +654,15 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
         emit("prompt", "start")
         prompt = prompter.build(search_q, ctx, cfg, extra_system)
         ctx = prompt.hits  # the passages that made it into the prompt (a token budget can cut some)
+        images: list = []
+        if cfg.modality == "images" and ctx and cfg.model.startswith("claude"):
+            images = patterns.PageImages.images_for(conn, ctx)
+            if images:
+                blocks = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": im["data"]}}
+                          for im in images]
+                prompt.content = prompt.content[:-1] + blocks + prompt.content[-1:]
+                prompt.xray["segments"].insert(-1, {"kind": "document", "n": 0, "title": "Page images: " + ", ".join(
+                    im["name"] for im in images), "tokens": 1600 * len(images), "text": "(image)"})
         timings["prompt_ms"] = round((time.perf_counter() - t) * 1000)
         bud = f", {len(prompt.trimmed)} cut by the budget" if prompt.trimmed else ""
         emit("prompt", "end", ms=timings["prompt_ms"], detail=f"{cfg.prompt_template} template, "
@@ -574,6 +691,37 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
         if answer.extra.get("ttft_ms") is not None:
             timings["ttft_ms"] = answer.extra["ttft_ms"]
         emit("generate", "end", ms=timings["generate_ms"], detail=detail)
+        if images:
+            box, c = patterns.PageImages.locate(generator.client, cfg.model, images[0], search_q, answer.text)
+            helper.calls.append({"purpose": "image region", "model": cfg.model, "cost_usd": c})
+            pat["vision"] = {"images": [{k: v for k, v in im.items() if k != "data"} | {
+                "url": f"/visual/{im['name']}"} for im in images], "box": box}
+        elif cfg.modality == "images":
+            pat["vision"] = {"images": [], "box": None}
+        if cfg.self_check == "on" and ctx and answer.text and not is_refusal(answer.text):
+            emit("self_check", "start")
+            t = time.perf_counter()
+            with stage_span("self_check", "EVALUATOR", answer.text) as span:
+                from .generation import _sentences
+                sents = _sentences(answer.text)
+                checks = generator._check(sents, ctx)
+                bad = [sents[c["s"] - 1] for c in checks if isinstance(c, dict) and not c.get("supported", True)
+                       and 0 < int(c.get("s", 0)) <= len(sents)]
+                sc = {"draft": answer.text, "sentences": [{"text": s_, "supported": next(
+                    (c.get("supported", True) for c in checks if isinstance(c, dict) and c.get("s") == i), None)}
+                    for i, s_ in enumerate(sents, 1)], "unsupported": len(bad), "revised": None}
+                if bad:
+                    model = cfg.model if cfg.model.startswith("claude") else "claude-sonnet-5-5"
+                    text2, u = patterns.SelfChecker().revise(generator.client, model, search_q, answer.text, bad, ctx)
+                    helper.calls.append({"purpose": "self-check revision", "model": model, "cost_usd": u["cost_usd"]})
+                    sc["revised"] = text2
+                    answer.text = text2
+                    answer.extra = {**answer.extra, "sentences": [], "citation_mode": "none"}
+                set_output(span, {k: v for k, v in sc.items() if k != "sentences"})
+            pat["self_check"] = sc
+            timings["self_check_ms"] = round((time.perf_counter() - t) * 1000)
+            emit("self_check", "end", ms=timings["self_check_ms"], detail=f"{len(bad)} of {len(sents)} sentences "
+                 f"unsupported" + ("; revised" if bad else "; kept the draft"))
         if cfg.output_check == "on":
             emit("check", "start")
             t = time.perf_counter()
@@ -676,6 +824,7 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
         "prompt": prompt.xray,
         "generation": answer.extra,
         "guards": guard_info,
+        "patterns": pat,
     }
     if cfg.cache != "off":
         guards.cache_put(conn, question, cfg, p, result)

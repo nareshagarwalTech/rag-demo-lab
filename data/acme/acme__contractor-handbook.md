@@ -1,10 +1,9 @@
 ---
 title: "Contractor handbook"
+note: Planted lab data for the access-control demo. Acme is a fictional company.
 ---
 
 # Contractor handbook
-
-Planted lab data for the access-control demo. Acme is a fictional company.
 
 This handbook is for independent contractors working with Acme through a statement of work (SOW). Contractors are not employees, so most of the employee handbook does not apply to you.
 

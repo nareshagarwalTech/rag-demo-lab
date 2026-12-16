@@ -344,6 +344,7 @@ export type Card = {
   sequential?: boolean; // run the columns one after another (the cache demo needs the first to finish)
   question_id?: string; // the golden question a metrics card starts on
   by_tag?: boolean;     // an eval card that shows the change per question tag (drift)
+  scorecard?: boolean;  // a stage 4 pattern card: show its row of the pattern scorecard
 };
 
 export type Concept = {
@@ -466,7 +467,42 @@ export type ControlResult = Omit<AskResult, "model" | "timings" | "usage"> & {
   guards?: Guards;
   cache?: CacheInfo | null;
   blocked_by?: string;
+  patterns?: Patterns;
 };
+
+// ---- Phase 5: specialised and agentic patterns (stage 4)
+
+export type Grade = { chunk_id: number; title: string; heading: string; grade: "relevant" | "ambiguous" | "irrelevant"; why: string };
+export type GraphNode = { id: string; label: string; x: number; y: number; community: number | null; hit: boolean; degree: number };
+export type GraphSummary = {
+  mode: string; chunks: number; nodes_total: number; edges_total: number; communities_total: number;
+  index_cost_usd: number; build_s?: number; groups: string[];
+  nodes: GraphNode[]; edges: [string, string][];
+  communities: { id: number; size: number; top: string[]; title: string | null }[];
+};
+export type SqlResult = { sql: string; role: string; columns: string[]; rows: (string | number | null)[][]; error: string | null; ms?: number };
+export type Patterns = {
+  route?: { route: "none" | "single" | "multi"; why: string; path: string };
+  sql?: SqlResult;
+  crag?: { grades: Grade[]; fallback: null | { kind: "rewrite"; query: string; grades: Grade[] }
+    | { kind: "web"; searches: number; cost_usd: number; ms: number; sources: { url: string; title: string }[] } };
+  agent?: { steps: number; limit: number; tools: string; model: string; ms: number; passages: number;
+    usage: { input_tokens: number; output_tokens: number; cost_usd: number };
+    timeline: { kind: "plan" | "search" | "read" | "sql" | "done"; text: string; ms?: number; found?: string[] }[] };
+  graph?: { mode: "local" | "global" | "lazy"; index_cost_now_usd: number; graph: GraphSummary;
+    seed_entities?: string[]; neighbours?: string[]; reports_used?: { id: number; title: string; score: number }[];
+    communities_summarised?: number };
+  self_check?: { draft: string; sentences: { text: string; supported: boolean | null }[]; unsupported: number; revised: string | null };
+  vision?: { images: { doc: string; title: string; name: string; url: string; size: [number, number] | null }[]; box: number[] | null };
+};
+export type ScorecardRow = {
+  pattern: string; card: string; data: string; metric?: string; base_label?: string; with_label?: string;
+  base?: number; with?: number; base_cost?: number; with_cost?: number; base_ms?: number; with_ms?: number;
+  verdict?: string; why?: string; error?: string;
+  questions?: { question: string; base: number; with: number; base_answer: string; with_answer: string; detail: string;
+                base_cost: number; with_cost: number }[];
+};
+export type Scorecard = { rows: ScorecardRow[]; cost_usd: number; at?: string };
 
 export type CacheInfo = { hit: boolean; mode: string; scope: string; stored_by?: string; stored_at?: string; hits?: number };
 export type Guards = {

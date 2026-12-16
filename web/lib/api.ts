@@ -1,4 +1,5 @@
 import type {
+  Scorecard,
   AskResult, AuditEntry, ConceptCatalog, GoldenExplain, JudgeBias, MetricsExplain, PoisonResult, ForgetResult, RedTeamResult, Config, ControlResult, Doc, DocChunks, Persona, RunSettings, StageSchema,
   StreamEvent, DraftResult, EvalListItem, EvalResult, Experiment, ExperimentSummary,
   GoldenQ, GoldenQuestion, GoldenSet, GoldenSetSummary, IndexStatus, Job, NamedConfig, Options,
@@ -114,6 +115,10 @@ export const api = {
   forget: (action: "status" | "erase" | "restore") => post<ForgetResult>("/guard/forget", { action }),
   redteam: () => req<{ model: string; last: RedTeamResult | null; attacks: unknown[] }>("/guard/redteam"),
   redteamRun: () => post<Job>("/guard/redteam", {}),
+  scorecard: () => req<{ suites: { pattern: string; card: string; data: string; metric_label: string; questions: number }[];
+                         last: Scorecard | null }>("/patterns/scorecard"),
+  scorecardRun: (patterns?: string[]) => post<Job>("/patterns/scorecard", { patterns: patterns || null }),
+  graphBuild: (body: { corpus: string; persona: string; mode: string }) => post<Job>("/graph/build", body),
   goldenExplain: (golden_set_id: number | null, options: RunSettings) => post<GoldenExplain>("/golden/explain", { golden_set_id, options }),
   metricsExplain: (body: { golden_set_id: number | null; question_id: string; k: number; options: RunSettings; persona?: string }) =>
     post<MetricsExplain>("/metrics/explain", body),

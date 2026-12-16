@@ -1,0 +1,21 @@
+year,quarter,region,revenue_musd,bookings_musd,gross_margin_pct,headcount
+2026,Q4,North America,41.2,47.8,71.5,412
+2026,Q4,EMEA,22.7,25.1,69.8,238
+2026,Q4,APAC,11.9,14.6,66.2,121
+2026,Q4,Latin America,4.3,5.2,63.9,44
+2027,Q1,North America,43.0,46.1,71.9,420
+2027,Q1,EMEA,23.9,27.4,70.1,245
+2027,Q1,APAC,12.8,15.9,66.8,128
+2027,Q1,Latin America,4.6,5.0,64.4,46
+2027,Q2,North America,44.6,49.3,72.0,431
+2027,Q2,EMEA,24.8,28.0,70.4,252
+2027,Q2,APAC,13.7,16.4,67.3,133
+2027,Q2,Latin America,4.9,5.6,64.9,48
+2027,Q3,North America,46.1,52.2,72.2,440
+2027,Q3,EMEA,25.6,29.3,70.7,259
+2027,Q3,APAC,14.5,17.8,67.6,139
+2027,Q3,Latin America,5.2,6.0,65.1,50
+2027,Q4,North America,48.3,55.0,72.5,452
+2027,Q4,EMEA,26.9,31.1,71.0,266
+2027,Q4,APAC,15.6,19.2,68.0,146
+2027,Q4,Latin America,5.6,6.4,65.6,53
