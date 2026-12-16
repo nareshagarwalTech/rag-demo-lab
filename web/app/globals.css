@@ -396,3 +396,41 @@ td .good, span.good { color: var(--good); } td .bad, span.bad { color: var(--bad
 .wf-bar { height: 10px; border-radius: 0 3px 3px 0; }
 .tour-bar { flex-wrap: wrap; gap: 8px 10px; padding: 8px 12px; background: var(--a-soft); border: 1px solid var(--border); border-radius: 8px; }
 .tour-bar .tour-say { flex: 1 0 100%; order: 2; }
+
+/* ---------------------------------------------------------------- cost breakdown (every run) */
+.cost-box { border-top: 1px dashed var(--border); padding-top: 6px; }
+.cost-box > summary { cursor: pointer; list-style: none; }
+.cost-box > summary::-webkit-details-marker { display: none; }
+.cost-box > summary::before { content: "▸"; color: var(--muted); margin-right: 2px; }
+.cost-box[open] > summary::before { content: "▾"; }
+.cost-tbl { width: 100%; margin-top: 6px; font-size: 12px; }
+.cost-tbl td, .cost-tbl th { padding: 3px 6px; vertical-align: top; }
+.cost-tbl .num { text-align: right; white-space: nowrap; }
+.cost-tbl tr.faint td { color: var(--faint); }
+.share-track { width: 80px; height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
+.share-bar { height: 100%; background: var(--s1); border-radius: 3px; }
+.pipe-stage .stage-cost { color: var(--muted); }
+
+/* ---------------------------------------------------------------- architecture tab */
+.arch { padding: 16px 20px 40px; max-width: 1500px; margin: 0 auto; }
+.arch-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(320px, 1fr); gap: 16px; align-items: start; }
+.arch-detail { position: sticky; top: 12px; }
+.arch-flow-label { margin: 0 0 6px 2px; }
+.arch-tier { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 12px; padding: 12px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--panel); }
+.arch-tier.platform-tier { margin-top: 16px; border-style: dashed; background: var(--panel-2); }
+.arch-tier-label { display: flex; flex-direction: column; gap: 4px; }
+.arch-layers { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+.arch-layer { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); cursor: pointer;
+  font: inherit; }
+.arch-layer:hover { border-color: var(--s1); }
+.arch-layer.selected { border-color: var(--s1); box-shadow: 0 0 0 2px var(--a-soft); }
+.arch-layer .arch-metric { color: var(--text); margin-top: 2px; }
+.arch-arrow { text-align: center; color: var(--muted); font-size: 18px; line-height: 22px; padding-left: 170px; }
+.arch-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.arch-changes { width: 100%; }
+.arch-changes td, .arch-changes th { padding: 5px 8px; text-align: left; vertical-align: top; }
+.arch-changes tr.changed td { font-weight: 600; }
+.arch-changes tr.changed td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
+@media (max-width: 1100px) { .arch-grid { grid-template-columns: 1fr; } .arch-detail { position: static; } }

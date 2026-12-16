@@ -21,7 +21,7 @@ from typing import Callable
 import httpx
 import numpy as np
 
-from . import access, golden, graphrag, guards, patterns, quality, scale, structured
+from . import access, costs, golden, graphrag, guards, patterns, quality, scale, structured
 from .access import Persona
 from .config import DEFAULT_CONFIG, PRICES, SETTINGS, RunConfig
 from .retrieval import ContextBuilder, Helper, QueryTransformer, Reranker, Retriever
@@ -419,6 +419,8 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
     g = golden.find(gs, golden_id) or golden.match(gs, question)
     embedder = OllamaEmbedder(cfg.embed_model, cache=cfg.embed_cache == "on")
     helper = Helper()
+    meter = costs.Meter(helper.calls)  # each stage's time and Claude calls, for the cost breakdown
+    emit = meter.wrap(emit)
     retriever = Retriever(conn, embedder, p, emit)
     prompter, generator = PromptBuilder(), Generator(conn, helper)
     timings = {}
@@ -435,7 +437,7 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
             emit("access", "blocked", ms=ms, detail="no identity: refused")
             set_output(root, "blocked: no identity")
             flush()
-            return _blocked(question, p, cfg, trace_id, ms, conn)
+            return {**_blocked(question, p, cfg, trace_id, ms, conn), "costs": costs.breakdown(meter, [], 0, None)}
         timings["access_ms"] = round((time.perf_counter() - t) * 1000)
         emit("access", "end", ms=timings["access_ms"], detail=f"{p.tenant} · {', '.join(p.groups)}")
 
@@ -453,7 +455,8 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
                     set_output(span, {"decision": "blocked", "reason": str(e)})
                     set_output(root, f"blocked: {e}")
                     flush()
-                    return _blocked(question, p, cfg, trace_id, ms, conn, str(e), "limit")
+                    return {**_blocked(question, p, cfg, trace_id, ms, conn, str(e), "limit"),
+                            "costs": costs.breakdown(meter, list(helper.calls), 0, None)}
                 if capped:
                     guard_info["limits"] = capped
                 qvec_cache = (np.array(embedder.embed_query(question, cfg.corpus))
@@ -474,6 +477,7 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
                         "timings": {"access_ms": timings["access_ms"], "request_ms": ms, "total_ms": ms},
                         "usage": {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0},
                         "cache": {k: v for k, v in hit.items() if k != "result"},
+                        "costs": costs.breakdown(meter, list(helper.calls), 0, None),
                         # this run's own cache use (the stored result carries the first run's)
                         "scale": {"embed_cache": dict(embedder.stats) if cfg.embed_cache == "on" else None,
                                   "search_lists": None, "prompt_cache": None, "routing": None, "alias": alias,
@@ -764,9 +768,13 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
         set_output(root, answer.text)
     timings["total_ms"] = round((time.perf_counter() - t_all) * 1000)
     flush()
-    if helper.calls:  # small Claude calls inside the pipeline count towards the run's cost
-        answer.usage = {**answer.usage, "helper_cost_usd": helper.cost, "helper_calls": helper.calls,
-                        "cost_usd": round(answer.usage.get("cost_usd", 0) + helper.cost, 6)}
+    gen_usd = answer.usage.get("cost_usd", 0) or 0
+    agent_usd = ((pat.get("agent") or {}).get("usage") or {}).get("cost_usd", 0) or 0
+    if helper.calls or agent_usd:  # Claude calls inside the pipeline count towards the run's cost
+        answer.usage = {**answer.usage, "helper_cost_usd": helper.cost, "helper_calls": list(helper.calls),
+                        "cost_usd": round(gen_usd + helper.cost + agent_usd, 6)}
+        if agent_usd:
+            answer.usage["agent_cost_usd"] = agent_usd
     gold = None
     if g and g["answerable"] and g["evidence"]:
         ids = golden.evidence_chunks(conn, g, cfg.index_key, docs)
@@ -821,6 +829,10 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
             (question, json.dumps(cfg.as_dict()), answer.text, json.dumps(answer.citations),
              json.dumps([{k: v for k, v in r.items() if k != "text"} for r in retrieved]),
              json.dumps(answer.usage), json.dumps(timings), trace_id))
+    run_costs = costs.breakdown(meter, list(helper.calls), gen_usd, answer.model,
+                                extra={"agent": agent_usd,
+                                       "evaluate": ((qual.get("grader") or {}).get("cost_usd") or 0)},
+                                reranker=cfg.reranker)
     result = {
         "question": question,
         "answer": answer.text,
@@ -829,6 +841,7 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
         "retrieved": retrieved,
         "model": answer.model,
         "usage": answer.usage,
+        "costs": run_costs,
         "timings": timings,
         "trace_id": trace_id,
         "phoenix_url": phoenix_trace_url(trace_id),

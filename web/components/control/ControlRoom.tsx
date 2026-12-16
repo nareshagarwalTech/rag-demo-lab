@@ -11,12 +11,13 @@ import { GoldenPanel, JudgePanel, MetricsPanel } from "./Stage6Panels";
 import { ForgetPanel, PoisonPanel, RedTeamPanel } from "./Stage7Panels";
 import { ScorecardPanel } from "./Stage4Panels";
 import OptionsDrawer from "./OptionsDrawer";
+import { fmtCost } from "./CostBreakdown";
 import RunColumn, { type Run, type StageState } from "./RunColumn";
 
 
 /** One screen for the whole demo: concept catalog (left), run area with the live pipeline
  *  strip (centre), options drawer built from the stage schemas (right), inspector (bottom). */
-export default function ControlRoom() {
+export default function ControlRoom({ openCard }: { openCard?: { id: string; n: number } } = {}) {
   const [stages, setStages] = useState<StageSchema[] | null>(null);
   const [defaults, setDefaults] = useState<RunSettings>({});
   const [personas, setPersonas] = useState<Persona[]>([]);
@@ -98,6 +99,13 @@ export default function ControlRoom() {
   const asks = ["ask", "parse", "edit", "map", "cache", "poison", "forget", "routing", "bluegreen"].includes(kind);
 
   const conceptById = (id: string) => catalog?.stages.flatMap((s) => s.concepts).find((c) => c.id === id) || null;
+  // another tab asked for a card (the Architecture tab's "Open its card")
+  useEffect(() => {
+    if (!openCard || !catalog) return;
+    const c = conceptById(openCard.id);
+    if (c) pick(c);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openCard?.n, catalog]);
   const choosePreset = (id: string) => {
     setPreset(id);
     const src = card || catalog?.free_run;
@@ -169,6 +177,7 @@ export default function ControlRoom() {
     return <div className="row muted" style={{ padding: 24 }}><span className="spinner" /> Loading the control room…</div>;
 
   const cost = runs.reduce((n, r) => n + (r.result?.usage.cost_usd || 0), 0);
+  const compute = runs.reduce((a, r) => a + (r.result?.costs?.compute_usd || 0), 0);
   const togglePersona = (id: string) =>
     setComparePersonas((xs) => (xs.includes(id) ? (xs.length > 1 ? xs.filter((x) => x !== id) : xs) : xs.length >= 4 ? xs : [...xs, id]));
 
@@ -314,7 +323,7 @@ export default function ControlRoom() {
             ))}
           </div>
         )}
-        {runs.some((r) => r.result) && <div className="tiny faint">This run cost {fmtUsd(cost)} in Claude calls.</div>}
+        {runs.some((r) => r.result) && <div className="tiny faint">This run cost {fmtUsd(cost)} in Claude calls{compute > 0 ? <> and {fmtCost(compute)} of compute, {fmtCost(cost + compute)} in all</> : null}.</div>}
 
         {asks && <Inspector runs={runs} selected={selected} onSelect={setSelected} tab={tab} setTab={setTab} auditTick={auditTick} />}
       </div>

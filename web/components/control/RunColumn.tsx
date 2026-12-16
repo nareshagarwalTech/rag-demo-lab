@@ -3,8 +3,9 @@ import { ScalePills } from "./Stage8Panels";
 import { useState } from "react";
 import { PatternView } from "./Stage4Panels";
 import { api, fmtMs, fmtUsd, shortModel } from "@/lib/api";
-import type { Citation, ControlResult, Persona, RunSettings, StageSchema, StageStatus } from "@/lib/types";
+import type { Citation, ControlResult, Persona, RunCosts, RunSettings, StageSchema, StageStatus } from "@/lib/types";
 import { AnswerText } from "../RunResult";
+import CostBreakdown, { fmtCost, stageCostLabel } from "./CostBreakdown";
 
 export type StageState = { status: StageStatus; ms?: number; detail?: string };
 
@@ -20,12 +21,14 @@ export type Run = {
 };
 
 /** The query stages as a strip that lights up as each one runs (fed by /ask/stream events). */
-export function PipelineStrip({ stages, state, focus, explain }: {
+export function PipelineStrip({ stages, state, focus, explain, costs }: {
   stages: StageSchema[];
   state: Record<string, StageState>;
   focus: string[];
   explain: boolean;
+  costs?: RunCosts | null;
 }) {
+  const cost = new Map((costs?.stages || []).map((c) => [c.stage, c]));
   return (
     <div className="pipe">
       {stages.map((s) => {
@@ -38,6 +41,11 @@ export function PipelineStrip({ stages, state, focus, explain }: {
               <span className="name grow ellipsis">{s.title}</span>
               {st.ms !== undefined && <span className="tiny mono">{fmtMs(st.ms)}</span>}
             </div>
+            {stageCostLabel(cost.get(s.stage)) && (
+              <div className="tiny mono stage-cost" title={`Claude ${fmtCost(cost.get(s.stage)!.claude_usd)} · compute ${fmtCost(cost.get(s.stage)!.compute_usd)}`}>
+                {stageCostLabel(cost.get(s.stage))}
+              </div>
+            )}
             <div className="sub ellipsis">{st.detail || (st.status === "running" ? "running…" : explain ? s.about : "")}</div>
           </div>
         );
@@ -65,7 +73,7 @@ export default function RunColumn({ run, stages, focus, explain, selected, onSel
         <span className="tiny muted">{p.tenant ?? "no tenant"}</span>
         {p.groups.length ? p.groups.map((g) => <span key={g} className="pill group">{g}</span>) : <span className="pill bad">no groups</span>}
       </div>
-      <PipelineStrip stages={stages} state={run.stages} focus={focus} explain={explain} />
+      <PipelineStrip stages={stages} state={run.stages} focus={focus} explain={explain} costs={r?.costs} />
       {run.note && <div className="tiny muted row"><span className="spinner" /> {run.note}</div>}
       {run.error && <div className="error">{run.error}</div>}
       {!r && run.streamText && <div className="answer-box streaming">{run.streamText}<span className="caret" /></div>}
@@ -104,7 +112,7 @@ export default function RunColumn({ run, stages, focus, explain, selected, onSel
           <div className="tiny faint row wrap" style={{ gap: 10 }}>
             {r.model && <span>{shortModel(r.model)}</span>}
             <span>{r.usage.input_tokens.toLocaleString()} in · {r.usage.output_tokens} out</span>
-            <span title={r.usage.helper_cost_usd ? `includes ${fmtUsd(r.usage.helper_cost_usd)} of Haiku calls inside the pipeline` : ""}>{fmtUsd(r.usage.cost_usd)}</span>
+            <span title={r.usage.helper_cost_usd ? `includes ${fmtUsd(r.usage.helper_cost_usd)} of Haiku calls inside the pipeline` : ""}>Claude {fmtUsd(r.usage.cost_usd)}</span>
             {r.timings.ttft_ms !== undefined && <span title="time to first token">first token {fmtMs(r.timings.ttft_ms)}</span>}
             {r.timings.total_ms !== undefined && <span>{fmtMs(r.timings.total_ms)}</span>}
             {r.index?.chunks !== undefined && <span title={r.index.key}>{r.index.chunks.toLocaleString()} chunks in index</span>}
@@ -114,6 +122,7 @@ export default function RunColumn({ run, stages, focus, explain, selected, onSel
               <span>{r.access.chunks_allowed} chunks readable · {r.access.chunks_hidden} hidden</span>
             )}
           </div>
+          <CostBreakdown costs={r.costs} stages={stages} />
           {!r.blocked && <FeedbackBar run={run} settings={settings} />}
         </>
       )}

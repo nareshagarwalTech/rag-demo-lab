@@ -83,7 +83,7 @@ default for loopback; turn `PHOENIX_ENABLE_AUTH` back on before exposing it anyw
 
 ## The lab UI
 
-Five tabs at http://localhost:3100. The **Control room** is the default.
+Six tabs at http://localhost:3100. The **Control room** is the default.
 
 ### Control room (Phase 1)
 
@@ -586,6 +586,60 @@ side by side), and every other card takes under 10 s. One full pass costs about 
 Cloud cost: the r7i.4xlarge ran for about 1 hour 9 minutes (13:40–14:49 UTC) at $1.06 an hour, about $1.25 with its disk,
 and was terminated with its key pair and security group after the runs.
 
+
+### Production architecture and cost per stage
+
+**Every run is priced stage by stage.** Under each answer, *Cost* expands into a table with one row per stage:
+its time, its Claude calls (priced from their real token counts: the answer, and helper calls such as query
+rewriting, grading, model routing and reranking) and its compute. The pipeline strip shows each stage's cost too.
+
+- **Compute** is local work priced as the vCPU time it would hold in production. The rate is
+  $1.0584 an hour / 16 vCPUs = $0.0662 per vCPU-hour (r7i.4xlarge on-demand, us-east-2, the machine used in
+  Phase 6), overridable with `COMPUTE_VCPU_HOUR_USD`. Each stage is charged as the resource it runs on
+  (`api/app/costs.py`): API 1 vCPU, Postgres 1, embedding model 1, cross-encoder or ColBERT 2, a self-hosted model 4.
+  A stage that waits on Claude is not also charged compute.
+- **Totals:** Claude, compute, the run's total, its cost per 1,000 questions, and each stage's share.
+  Grading the answer (the lab's judge) and building an index are shown in grey and left out of the total,
+  because a production question does not pay for them.
+- The agent loop's Claude calls are now counted in the run's cost; before this change they were left out.
+
+**Architecture tab.** The pipeline drawn as the layers of a production system, in six tiers (edge, retrieval,
+context safety, generation, assurance, platform), from `data/concepts/architecture.yml`, served by
+`GET /architecture` and checked against the stage settings like the presets.
+
+- **Production baseline:** the Enterprise preset plus the embedding cache, model routing and native citations.
+- **Run the reference question** fills each layer with its measured time and cost.
+- **Click a layer** for what it is in production, what it does, what it costs and what happens without it.
+- **Remove this layer** runs the layer's demo question twice, one after the other: the full system, then the
+  same system with only that layer turned off. A table lists what changed (outcome, model, citations, restricted
+  passages sent, PII masked, passages the injection scan removed, output-check findings, sources, the layer's own
+  stage time and cost, total time, cost and cost per 1,000), above both runs in full.
+- Platform layers (audit log, tracing, evaluation, blue-green switch, cost metering) are explained, with a link to
+  their card, but have no remove button: they run beside the request.
+
+Measured with and without each layer (one run each, Dec 16 2026; times on this laptop's 2 vCPUs):
+
+| Layer removed | Full system | Without it |
+|---|---|---|
+| Identity and access (RLS → prompt-only hiding) | employee told the bands aren't in what they can read; 0 restricted passages sent | 4 restricted passages sent to Claude, which declined to repeat them |
+| Request limits | 1,276-character question refused before search, $0 | runs in full, 22 s |
+| Answer cache | reworded question answered from the cache in 98 ms, $0 | full pipeline, 11.7 s |
+| Hybrid search (reranker off on both) | runbook's diagnosis section first; answer leads with Acme's own steps | runbook found, generic `kubectl logs` advice first |
+| Reranker | ImagePullBackOff runbook reaches Claude | runbook never reaches Claude; 2.1 s instead of 11.8 s |
+| Injection scan (local qwen3 4B) | planted page removed; "16 weeks" | answer repeats the planted "unlimited from 1 December 2026" |
+| PII masking (as a manager) | 12 values masked; names redacted | reporter's and subject's names in the answer |
+| Model routing | Claude Haiku, $0.0010 | Claude Sonnet, $0.012 |
+| Prompt cache | $0.0033 | $0.0118 |
+| Citations | 3 sources cited | same answer, nothing to trace |
+| Output check (injection scan off on both) | look-alike link replaced with "[link removed]" | answer gives the `acme-benefits.example.net` sign-in link |
+
+Two layers make a smaller difference than you might expect, and the tab says so:
+- **Hybrid search:** on this corpus the embedding model already finds exact identifiers such as `acme-regcred`
+  or `LEDGER_POOL_MAX`, so hybrid search changes the ranking, not whether the page is found. In the full system
+  the reranker also partly covers for vector-only search.
+- **Embedding cache:** it saves about 0.1 s of CPU per repeated question, which shows in the layer's own stage
+  time rather than in the answer.
+
 ## Layout
 
 - `api/app/stages.py` — the stage engine: one small class per stage, each emitting an OpenInference span and declaring its settings (`OPTIONS`; `GET /stages`)
@@ -609,7 +663,8 @@ and was terminated with its key pair and security group after the runs.
 - `api/app/structured.py` — the finance schema, the `finance_reader` role and the read-only SQL tool
 - `api/app/patternviews.py` — page images, graph builds and the pattern scorecard
 - `api/app/scale.py` — Phase 6: the embedding cache and model router steps, the index alias, live SciFact experiments (HNSW, quantization, faiss indexes, shards), the day-cost model
-- `api/app/scaleviews.py` — presets, tours, measured results, load test, blue-green switch, cost samples, routing batch
+- `api/app/scaleviews.py` — presets, tours, the architecture view, measured results, load test, blue-green switch, cost samples, routing batch
+- `api/app/costs.py` — per-stage cost of every run: Claude calls by stage plus compute priced per vCPU-hour
 - `scale/bench.py` — the cloud benchmark (1M and 10M vectors): HNSW sweep, faiss index families, quantization, sharding
 - `api/app/warm.py` — builds every index, sparse vector, summary and graph the cards use (`scripts/warm.sh`)
 - `models/` — fastembed service: cross-encoder reranker, SPLADE, ColBERT
@@ -632,7 +687,8 @@ and was terminated with its key pair and security group after the runs.
 - `data/concepts/` — the 75-concept catalog from the plan, the live demo cards, the maturity presets and the guided tours
 - `data/scifact/` — BEIR SciFact (CC BY-SA 4.0): 5,183 abstracts, 300 test queries and their labels, and the 256-dimension vectors
 - `data/scale/results/` — the measured cloud results the stage 8 cards show
-- `web/components/control/` — the control room: catalog, options drawer, run columns with the live strip, inspector
+- `web/components/control/` — the control room: catalog, options drawer, run columns with the live strip, inspector, cost breakdown
+- `web/components/architecture/` — the Architecture tab: layers, reference run, with-and-without comparison
 
 Evidence is stored as quotes, not chunk ids, so the golden set survives any change of chunking.
 

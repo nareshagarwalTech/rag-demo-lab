@@ -41,7 +41,8 @@ class Helper:
 
     def __init__(self):
         self.client = anthropic.Anthropic()
-        self.calls: list[dict] = []
+        from .costs import StageCalls
+        self.calls: list[dict] = StageCalls()  # each call tagged with the stage running when it was made
 
     def ask(self, purpose: str, system: str, user: str, max_tokens: int = 600) -> str:
         m = SETTINGS.helper_model

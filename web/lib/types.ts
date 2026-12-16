@@ -454,7 +454,9 @@ export type Board = {
 export type ControlResult = Omit<AskResult, "model" | "timings" | "usage"> & {
   model: string | null;
   timings: Partial<AskResult["timings"]> & Record<string, number | undefined>;
-  usage: AskResult["usage"] & { helper_cost_usd?: number; helper_calls?: { purpose: string; cost_usd: number }[] };
+  usage: AskResult["usage"] & { helper_cost_usd?: number; helper_calls?: { purpose: string; cost_usd: number }[];
+                                agent_cost_usd?: number };
+  costs?: RunCosts;
   blocked: boolean;
   persona: Persona;
   access: AccessReport;
@@ -652,3 +654,31 @@ export type MetricsExplain = { question: string; k: number; index_key: string; e
 export type JudgeBias = { question: string; model: string; short: string; long: string;
   order: { short_first: { winner: string; reason: string }; long_first: { winner: string; reason: string }; consistent: boolean };
   length: { prefers_long: number; of: number }; identical_pair: { picked_A: number; of: number }; cost_usd: number };
+
+/** What one run cost, stage by stage (GET /ask, POST /ask/stream). */
+export type RunStageCost = {
+  stage: string; ms: number; claude_usd: number; compute_usd: number; total_usd: number; share: number;
+  resource: string; excluded: string | null;
+  calls: { purpose?: string; model?: string; input_tokens?: number; output_tokens?: number; cost_usd?: number }[];
+};
+export type ComputeAssumptions = {
+  vcpu_hour_usd: number; rate_source: string; resources: Record<string, { label: string; vcpus: number }>;
+};
+export type RunCosts = {
+  stages: RunStageCost[]; claude_usd: number; compute_usd: number; total_usd: number; per_1000_usd: number;
+  excluded_usd: number; assumptions: ComputeAssumptions & { note: string };
+};
+
+/** GET /architecture: the production system as tiers of layers, each with a remove-it demo. */
+export type ArchLayer = {
+  name: string; component: string; does: string; cost: string; without: string; card?: string;
+  stages?: string[]; platform?: boolean; keep_cache?: boolean;
+  remove?: RunSettings; remove_label?: string; look_for?: string;
+  demo?: { question: string; persona: string; options?: RunSettings; warm?: string };
+};
+export type Architecture = {
+  production: { label: string; summary: string; options: RunSettings; reference: { question: string; persona: string } };
+  tiers: { id: string; label: string; about: string; layers: string[] }[];
+  layers: Record<string, ArchLayer>;
+  compute: ComputeAssumptions;
+};

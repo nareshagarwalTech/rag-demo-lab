@@ -1,5 +1,5 @@
 import type {
-  Scorecard, Preset, Tour, Measured, LiveHnsw, QuantRow, IndexRow, LiveShards, Alias, CostBoard,
+  Architecture, Scorecard, Preset, Tour, Measured, LiveHnsw, QuantRow, IndexRow, LiveShards, Alias, CostBoard,
   AskResult, AuditEntry, ConceptCatalog, GoldenExplain, JudgeBias, MetricsExplain, PoisonResult, ForgetResult, RedTeamResult, Config, ControlResult, Doc, DocChunks, Persona, RunSettings, StageSchema,
   StreamEvent, DraftResult, EvalListItem, EvalResult, Experiment, ExperimentSummary,
   GoldenQ, GoldenQuestion, GoldenSet, GoldenSetSummary, IndexStatus, Job, NamedConfig, Options,
@@ -122,6 +122,7 @@ export const api = {
   // Phase 6: scale and FinOps
   presets: () => req<Record<string, Preset>>("/presets"),
   tours: () => req<Record<string, Tour>>("/tours"),
+  architecture: () => req<Architecture>("/architecture"),
   measured: () => req<Measured>("/scale/results"),
   liveHnsw: (body: { m: number; ef_construction: number; ef_search: number }) => post<LiveHnsw>("/scale/live/hnsw", body),
   liveQuant: (candidates = 40) => post<{ n: number; types: QuantRow[] }>(`/scale/live/quant?candidates=${candidates}`, {}),

@@ -43,6 +43,35 @@ def presets():
     return out
 
 
+@router.get("/architecture")
+def architecture():
+    """The production architecture view: tiers, layers, and each layer's remove-it demo."""
+    from .costs import RATE_SOURCE, RESOURCES, VCPU_HOUR_USD
+    from .main import ConfigIn
+    a = _yaml("architecture.yml")
+    cards = _yaml("cards.yml").get("cards") or {}
+    base = a["production"]["options"]
+
+    def check(where: str, opts: dict) -> None:
+        try:
+            ConfigIn(**opts).to_config()
+        except HTTPException as e:
+            raise HTTPException(500, f"architecture {where}: {e.detail}")
+
+    check("production", base)
+    for lid, layer in a["layers"].items():
+        if layer.get("card") and layer["card"] not in cards:
+            raise HTTPException(500, f"architecture layer {lid}: no card {layer['card']}")
+        if not layer.get("platform"):
+            demo = layer.get("demo") or {}
+            check(f"layer {lid}", {**base, **(demo.get("options") or {}), **layer["remove"]})
+    for t in a["tiers"]:
+        missing = [x for x in t["layers"] if x not in a["layers"]]
+        if missing:
+            raise HTTPException(500, f"architecture tier {t['id']}: unknown layers {missing}")
+    return {**a, "compute": {"vcpu_hour_usd": VCPU_HOUR_USD, "rate_source": RATE_SOURCE, "resources": RESOURCES}}
+
+
 @router.get("/tours")
 def tours():
     cards = _yaml("cards.yml").get("cards") or {}
