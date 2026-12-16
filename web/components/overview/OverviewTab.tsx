@@ -338,8 +338,8 @@ export default function OverviewTab({ onGo, onOpenCard }: { onGo: (t: Tab) => vo
             <span className="small muted">Change a setting and measure it on a whole question set, so a change ships on numbers, not on one example.</span>
           </button>
           <button className="card card-pad" onClick={() => onGo("documents")}>
-            <b>Documents →</b>
-            <span className="small muted">Browse the collections, see how each document was split into passages, and upload your own.</span>
+            <b>Data →</b>
+            <span className="small muted">The collections and what each is for, who can read what, how each document was split into passages, and uploads.</span>
           </button>
         </div>
       </section>

@@ -467,3 +467,15 @@ button.link:hover { text-decoration: underline; }
 .measure-kinds > div { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--border);
   border-radius: 10px; background: var(--bg); }
 @media (max-width: 800px) { .measure-kinds { grid-template-columns: 1fr; } }
+
+/* ---------------------------------------------------------------- data tab */
+.coll-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.coll { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 10px 12px; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }
+.coll:hover { border-color: var(--s1); }
+.coll.active { border-color: var(--s1); box-shadow: 0 0 0 2px var(--a-soft); }
+.access-matrix td.cell-all { color: var(--good); }
+.access-matrix td.cell-some { background: var(--warn-soft, var(--panel-2)); font-weight: 600; cursor: help; }
+.access-matrix td.cell-none { color: var(--muted); background: var(--panel-2); cursor: help; }
+.access-matrix th { white-space: nowrap; font-size: 11px; }
+.access-matrix td.num { white-space: nowrap; }

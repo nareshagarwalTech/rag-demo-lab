@@ -2,6 +2,7 @@
 import { useRef, useState } from "react";
 import { api, waitJob } from "@/lib/api";
 import type { Doc, Job } from "@/lib/types";
+import { COLLECTIONS } from "@/lib/collections";
 
 type Props = {
   docs: Doc[];
@@ -17,7 +18,9 @@ export default function DocPicker({ docs, selected, onChange, reloadDocs }: Prop
   const [filter, setFilter] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
   const uploads = docs.filter((d) => d.source === "upload");
-  const handbook = docs.filter((d) => d.source !== "upload");
+  const [coll, setColl] = useState("handbook");
+  const library = docs.filter((d) => d.source === coll);
+  const present = COLLECTIONS.filter((c) => c.id !== "upload" && docs.some((d) => d.source === c.id));
   const sel = new Set(selected);
   const chars = docs.filter((d) => sel.has(d.slug)).reduce((a, d) => a + d.chars, 0);
 
@@ -41,7 +44,7 @@ export default function DocPicker({ docs, selected, onChange, reloadDocs }: Prop
   };
 
   const toggle = (slug: string, on: boolean) => onChange(on ? [...selected, slug] : selected.filter((s) => s !== slug));
-  const group = (title: string, list: Doc[]) => {
+  const group = (title: React.ReactNode, list: Doc[]) => {
     const shown = list.filter((d) => (d.title + d.slug).toLowerCase().includes(filter.toLowerCase()));
     const all = list.length > 0 && list.every((d) => sel.has(d.slug));
     return (
@@ -57,7 +60,7 @@ export default function DocPicker({ docs, selected, onChange, reloadDocs }: Prop
           )}
         </div>
         <div className="doclist" style={{ maxHeight: 220 }}>
-          {shown.map((d) => (
+          {shown.slice(0, 400).map((d) => (
             <label key={d.slug} className={`docitem ${sel.has(d.slug) ? "active" : ""}`}>
               <input type="checkbox" checked={sel.has(d.slug)} onChange={(e) => toggle(d.slug, e.target.checked)} />
               <div className="grow" style={{ minWidth: 0 }}>
@@ -103,7 +106,10 @@ export default function DocPicker({ docs, selected, onChange, reloadDocs }: Prop
           </div>
         </div>
         {group("Your uploads", uploads)}
-        {group("GitLab handbook", handbook)}
+        {group(
+          <select value={coll} onChange={(e) => setColl(e.target.value)} style={{ width: "auto", fontWeight: 600 }}>
+            {present.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>, library)}
       </div>
     </div>
   );

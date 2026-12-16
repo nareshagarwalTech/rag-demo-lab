@@ -45,7 +45,7 @@ export type Doc = {
   slug: string;
   title: string;
   url: string;
-  source: "handbook" | "upload" | "acme";
+  source: string; // a collection id from lib/collections.ts, or "upload"
   kind: "md" | "pdf";
   chars: number;
   meta: { pages?: number; tables?: number; pictures?: number; seconds?: number; filename?: string };

@@ -84,7 +84,7 @@ default for loopback; turn `PHOENIX_ENABLE_AUTH` back on before exposing it anyw
 ## The lab UI
 
 Six tabs at http://localhost:3100: Overview (the default), Architecture, Control room, Measure,
-Documents and Ask (A vs B).
+Data and Ask (A vs B).
 
 ### Overview
 
@@ -287,7 +287,12 @@ curl -s -X POST localhost:8000/ask -H 'content-type: application/json' \
   (below) with a diagnosis of where it went wrong, a claim-by-claim check, relevance labels on the
   retrieved chunks, and a Phoenix trace; with compare on, **What changed** shows every KPI for A
   and B side by side.
-- **Documents:** upload, chunk boundaries and overlaps under config A or B, chunk-size histogram.
+- **Data** (formerly Documents): the collections, each with what it holds, what it demonstrates and
+  whether it has a golden set; **Who can read what**, a persona-by-collection table built from the
+  same rule Postgres row-level security enforces (same company and a shared access group), with hover
+  details of what is hidden and why, and the list of restricted documents; then the document list
+  (filtered by collection), upload, chunk boundaries and overlaps under config A or B, and the
+  chunk-size histogram.
 - **Evaluate (A vs B)** was merged into Measure: its evaluations are kept there, read-only, under
   "Earlier single-configuration evaluations", and new comparisons are experiments.
 
@@ -701,6 +706,7 @@ Two layers make a smaller difference than you might expect, and the tab says so:
 - `data/scifact/` — BEIR SciFact (CC BY-SA 4.0): 5,183 abstracts, 300 test queries and their labels, and the 256-dimension vectors
 - `data/scale/results/` — the measured cloud results the stage 8 cards show
 - `web/components/control/` — the control room: catalog, options drawer, run columns with the live strip, inspector, cost breakdown
+- `web/components/DataOverview.tsx`, `web/lib/collections.ts` — the Data tab's collections and access table
 - `web/components/overview/` — the Overview tab: what the lab is and one question followed step by step
 - `web/components/architecture/` — the Architecture tab: layers, reference run, with-and-without comparison
 

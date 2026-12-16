@@ -3,6 +3,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, waitJob } from "@/lib/api";
 import type { Config, Doc, DocChunks, Job, Slot } from "@/lib/types";
 import Plot, { slotColor, themedLayout } from "./Plot";
+import DataOverview from "./DataOverview";
+import { collectionName } from "@/lib/collections";
 
 type Props = {
   docs: Doc[];
@@ -59,6 +61,7 @@ export default function DocumentsTab({ docs, reloadDocs, configs, compare, scope
   const [view, setView] = useState<Slot>("A");
   const [data, setData] = useState<Partial<Record<Slot, DocChunks>>>({});
   const [filter, setFilter] = useState("");
+  const [collection, setCollection] = useState<string | null>(null);
   const [upload, setUpload] = useState<{ job: Job | null; error: string | null; name?: string }>({ job: null, error: null });
   const [over, setOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -91,12 +94,19 @@ export default function DocumentsTab({ docs, reloadDocs, configs, compare, scope
     }
   };
 
-  const shown = docs.filter((d) => (d.title + d.slug).toLowerCase().includes(filter.toLowerCase()));
+  const inColl = collection ? docs.filter((d) => d.source === collection) : docs;
+  const shown = inColl.filter((d) => (d.title + d.slug).toLowerCase().includes(filter.toLowerCase())).slice(0, 400);
   const cur = data[compare ? view : "A"];
   const doc = docs.find((d) => d.slug === sel);
   const slotsShown: Slot[] = compare ? ["A", "B"] : ["A"];
 
   return (
+    <div className="col" style={{ gap: 14 }}>
+    <DataOverview docs={docs} collection={collection} onCollection={(c) => {
+      setCollection(c);
+      const first = c ? docs.find((d) => d.source === c) : null;
+      if (first) setSel(first.slug);
+    }} />
     <div className="docs-layout">
       <div className="card card-pad col" style={{ gap: 10 }}>
         <div
@@ -125,7 +135,11 @@ export default function DocumentsTab({ docs, reloadDocs, configs, compare, scope
 
         <input type="text" placeholder="Filter documents…" value={filter} onChange={(e) => setFilter(e.target.value)} />
         <div className="row small">
-          <span className="grow muted">{docs.length} documents · tick to limit search</span>
+          <span className="grow muted">
+            {collection ? <><b>{collectionName(collection)}</b> · {inColl.length.toLocaleString()} documents{" "}
+              <button className="link tiny" onClick={() => setCollection(null)}>show all</button></>
+              : `${docs.length.toLocaleString()} documents`}
+            {shown.length === 400 ? " · first 400 shown, filter to find more" : ""} · tick to limit search in Ask</span>
           {scope.length > 0 && <button className="btn small ghost" onClick={() => setScope([])}>Clear ({scope.length})</button>}
         </div>
         <div className="doclist">
@@ -135,8 +149,9 @@ export default function DocumentsTab({ docs, reloadDocs, configs, compare, scope
                 onChange={(e) => setScope(e.target.checked ? [...scope, d.slug] : scope.filter((s) => s !== d.slug))} />
               <div className="grow" style={{ minWidth: 0 }}>
                 <div className="ellipsis small"><b>{d.title}</b></div>
-                <div className="tiny muted ellipsis">{d.source === "upload" ? `uploaded ${d.kind.toUpperCase()}` : d.source === "acme" ? "Acme (planted)" : "handbook"} · {(d.chars / 1000).toFixed(1)}k chars
-                  {d.access_groups && d.access_groups.join(",") !== "all-staff" && <> · <span title="Access groups that may read it">{d.access_groups.join(", ")}</span></>}</div>
+                <div className="tiny muted ellipsis">{d.source === "upload" ? `uploaded ${d.kind.toUpperCase()}` : collectionName(d.source)} · {(d.chars / 1000).toFixed(1)}k chars
+                  {d.tenant && d.tenant !== "acme" && <> · <span className="pill">{d.tenant}</span></>}
+                  {d.access_groups && d.access_groups.join(",") !== "all-staff" && <> · <span className="pill warn" title="Access groups that may read it">{d.access_groups.join(", ")}</span></>}</div>
               </div>
               {d.source === "upload" && <span className="pill b">{d.kind}</span>}
             </div>
@@ -216,6 +231,7 @@ export default function DocumentsTab({ docs, reloadDocs, configs, compare, scope
           </div>
         )}
       </div>
+    </div>
     </div>
   );
 }

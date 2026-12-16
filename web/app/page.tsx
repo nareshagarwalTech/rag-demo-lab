@@ -133,7 +133,7 @@ export default function Home() {
           {(["overview", "architecture", "control", "experiment", "documents", "ask"] as Tab[]).map((t) => (
             <button key={t} className={`tab ${tab === t ? "active" : ""}`}
               onClick={() => { setTab(t); if (t === "ask") api.goldenSets().then(setGoldenSets).catch(() => {}); }}>
-              {t === "overview" ? "Overview" : t === "control" ? "Control room" : t === "architecture" ? "Architecture" : t === "experiment" ? "Measure" : t === "ask" ? "Ask (A vs B)" : `Documents (${docs.length})`}
+              {t === "overview" ? "Overview" : t === "control" ? "Control room" : t === "architecture" ? "Architecture" : t === "experiment" ? "Measure" : t === "ask" ? "Ask (A vs B)" : "Data"}
             </button>
           ))}
         </nav>
