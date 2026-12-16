@@ -618,14 +618,17 @@ cards:
       - {label: "No reranker", options: {reranker: none}}
       - {label: "Cross-encoder (bge-reranker-v2-m3)", options: {reranker: bge}}
       - {label: "Claude Haiku as reranker", options: {reranker: claude}}
-    options: {corpus: ops, rerank_candidates: 30}
+    options: {corpus: ops, rerank_candidates: 15}
     focus: [rerank]
     inspector: board
     watch: >-
-      Dense search ranks the generic Kubernetes pages on private registries first and Acme's own runbook 6th, so Claude
-      can only give general advice. The cross-encoder reads the question with each of 30 candidates and lifts the
-      runbook to 1st (the board's arrows show every move); Claude Haiku as reranker does the same and also brings a
-      second runbook section into the top 5, which gives the fullest answer. Note the milliseconds each adds.
+      Dense search ranks generic Kubernetes pages on private registries first and Acme's own runbook 6th, so Claude
+      can only give general advice. The cross-encoder reads the question with each of 15 candidates and lifts the
+      runbook to 1st, but it picks the runbook's summary, which matches the question's words, so Claude can name the
+      symptoms and not the cause. Claude Haiku as reranker judges which passages answer the question and brings the
+      runbook's Diagnosis section to 1st, which gives the full answer. The board's arrows show every move. Note what
+      each adds: about 7 s of CPU for the cross-encoder on this laptop, under a second and a fraction of a cent for
+      Claude Haiku.
     explain: >-
       Retrieval is fast but shallow: it compares two vectors made separately. A reranker reads question and passage
       together, which is slower and much sharper, so use it on a short candidate list.
@@ -637,12 +640,12 @@ cards:
     variants:
       - {label: "Dense only", options: {reranker: none}}
       - {label: "ColBERTv2 (late interaction)", options: {reranker: colbert}}
-    options: {corpus: ops, rerank_candidates: 30}
+    options: {corpus: ops, rerank_candidates: 15}
     focus: [rerank]
     inspector: board
     watch: >-
       ColBERT keeps one vector per token and scores each question token against its best match in the passage
-      (MaxSim). It re-orders the same 30 candidates; compare its moves with the cross-encoder's on the Reranking card.
+      (MaxSim). It re-orders the same 15 candidates; compare its moves with the cross-encoder's on the Reranking card.
       The first run downloads the model (about 25 seconds).
     explain: >-
       Late interaction sits between dense search (one vector per text) and a cross-encoder (full attention):

@@ -56,7 +56,9 @@ def main() -> None:
             n = ensure_summaries(conn, OllamaEmbedder(cfg.embed_model), cfg.corpus, docs)
             print(f"summaries {cfg.corpus} {n} new {time.time() - t:6.1f}s", flush=True)
     t = time.time()
-    for path in ("/rerank", "/colbert"):  # downloads and loads each model once
+    # Downloads each model once. The models container holds one model in memory at a time, so the
+    # cross-encoder goes last: it is the one the tours and the Enterprise preset use.
+    for path in ("/colbert", "/rerank"):
         _models(path, {"query": "warm up", "documents": ["warm up"]})
     print(f"models  reranker and ColBERT loaded {time.time() - t:6.1f}s", flush=True)
     t = time.time()

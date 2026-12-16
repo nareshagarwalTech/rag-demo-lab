@@ -9,7 +9,7 @@ tours:
       - {card: rag-vs-no-rag-vs-long-context, say: "Start with why RAG: the same question with no retrieval, with RAG, and with the whole handbook."}
       - {card: chunking-strategy, say: "Retrieval quality is decided at ingestion. Watch how chunking changes what the search can find."}
       - {card: hybrid-search-and-rrf, say: "Dense vectors miss exact terms; keywords miss paraphrases. Fusion keeps both."}
-      - {card: reranking, say: "A cross-encoder reads question and passage together and fixes the order."}
+      - {card: reranking, say: "A reranker reads question and passage together and fixes the order; an LLM reranker also judges which passage answers the question."}
       - {card: corrective-rag-crag, say: "When retrieval comes back weak, grade it and fall back instead of guessing."}
       - {card: citations-and-provenance, say: "Every sentence ties to a source a reviewer can open."}
       - {card: retrieval-metrics, say: "You can't improve what you don't measure: recall, MRR and nDCG on a golden set."}
