@@ -119,7 +119,7 @@ def breakdown(meter: Meter, calls: list[dict], generate_usd: float, generate_mod
             r["compute_usd"] = compute_usd(s, r["ms"])
         r["claude_usd"] = round(r["claude_usd"], 6)
         r["compute_usd"] = round(r["compute_usd"], 7)
-        r["total_usd"] = round(r["claude_usd"] + r["compute_usd"], 6)
+        r["total_usd"] = round(r["claude_usd"] + r["compute_usd"], 7)  # same precision as compute, so shares add up
     counted = [r for r in stages.values() if not r["excluded"]]
     claude = sum(r["claude_usd"] for r in counted)
     compute = sum(r["compute_usd"] for r in counted)
@@ -127,7 +127,7 @@ def breakdown(meter: Meter, calls: list[dict], generate_usd: float, generate_mod
     for r in stages.values():
         r["share"] = round(r["total_usd"] / total, 4) if total and not r["excluded"] else 0.0
     return {"stages": list(stages.values()), "claude_usd": round(claude, 6), "compute_usd": round(compute, 7),
-            "total_usd": round(total, 6), "per_1000_usd": round(total * 1000, 3),
+            "total_usd": round(total, 7), "per_1000_usd": round(total * 1000, 3),
             "excluded_usd": round(sum(r["total_usd"] for r in stages.values() if r["excluded"]), 6),
             "assumptions": {"vcpu_hour_usd": VCPU_HOUR_USD, "rate_source": RATE_SOURCE,
                             "resources": RESOURCES,
