@@ -1,0 +1,84 @@
+{
+  "company": "Ubiquiti Inc.",
+  "ticker": "UI",
+  "cik": "0001511737",
+  "fiscal_year_end": "June 30",
+  "note": "Figures copied exactly as printed in each year's own 10-K. Revenue label is 'Revenues'. Each 10-K also restates the two prior years; restated figures match the originals for these lines.",
+  "years": [
+    {
+      "fiscal_year": 2024,
+      "period_end": "2024-06-30",
+      "source_filing": "ui-10k-fy2024.pdf",
+      "statement": "Consolidated Statements of Operations and Comprehensive Income",
+      "printed_page": 58,
+      "section": "Part II, Item 8, Consolidated Statements of Operations and Comprehensive Income, printed page 58 of the FY2024 10-K",
+      "unit": "in thousands of USD (except per-share amounts)",
+      "total_revenue": 1928490,
+      "cost_of_revenues": 1188728,
+      "gross_profit": 739762,
+      "research_and_development": 159768,
+      "sales_general_and_administrative": 80997,
+      "operating_income": 498997,
+      "operating_income_label": "Income from operations",
+      "net_income": 349960,
+      "diluted_eps_usd": 5.79
+    },
+    {
+      "fiscal_year": 2025,
+      "period_end": "2025-06-30",
+      "source_filing": "ui-10k-fy2025.pdf",
+      "statement": "Consolidated Statements of Operations",
+      "printed_page": 59,
+      "section": "Part II, Item 8, Consolidated Statements of Operations, printed page 59 of the FY2025 10-K",
+      "unit": "in thousands of USD (except per-share amounts)",
+      "total_revenue": 2573545,
+      "cost_of_revenues": 1456094,
+      "gross_profit": 1117451,
+      "research_and_development": 169672,
+      "sales_general_and_administrative": 111499,
+      "operating_income": 836280,
+      "operating_income_label": "Income from operations",
+      "net_income": 711922,
+      "diluted_eps_usd": 11.76
+    },
+    {
+      "fiscal_year": 2026,
+      "period_end": "2026-06-30",
+      "source_filing": "ui-10k-fy2026.pdf",
+      "statement": "Consolidated Statements of Operations and Comprehensive Income",
+      "printed_page": 59,
+      "section": "Part II, Item 8, Consolidated Statements of Operations and Comprehensive Income, printed page 59 of the FY2026 10-K",
+      "unit": "in thousands of USD (except per-share amounts)",
+      "total_revenue": 3274162,
+      "cost_of_revenues": 1762788,
+      "gross_profit": 1511374,
+      "research_and_development": 204166,
+      "sales_general_and_administrative": 121766,
+      "operating_income": 1185442,
+      "operating_income_label": "Income from operations",
+      "net_income": 960303,
+      "diluted_eps_usd": 15.85
+    }
+  ],
+  "prior_years_restated_in_fy2024_10k": {
+    "2023": {
+      "total_revenue": 1940512,
+      "gross_profit": 760731,
+      "research_and_development": 145172,
+      "operating_income": 544566,
+      "net_income": 407641
+    },
+    "2022": {
+      "total_revenue": 1691692,
+      "gross_profit": 669812,
+      "research_and_development": 137689,
+      "operating_income": 462264,
+      "net_income": 378657
+    }
+  },
+  "derived": {
+    "revenue_change_fy2024_to_fy2026_thousands": 1345672,
+    "revenue_growth_fy2024_to_fy2026_pct": 69.8,
+    "net_income_change_fy2024_to_fy2026_thousands": 610343
+  }
+}

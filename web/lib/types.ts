@@ -71,6 +71,12 @@ export type Retrieved = {
   gold: boolean;
   cited: boolean;
   relevance?: "relevant" | "partial" | "irrelevant" | null;
+  page?: number | null;
+  kind?: "chunk" | "summary" | "document" | "distractor";
+  found_by?: string[];
+  context?: string | null;
+  before_rerank?: number | null;
+  rerank_score?: number | null;
 };
 
 export type Diagnosis = { level: "good" | "warn" | "bad"; stage: string; text: string };
@@ -288,7 +294,7 @@ export type OptionSchema = {
   key: string;
   label: string;
   help: string;
-  type: "choice" | "int";
+  type: "choice" | "int" | "float";
   choices?: OptionChoice[];
   choices_from?: string;
   min?: number;
@@ -309,10 +315,20 @@ export type StageSchema = {
 
 export type RunSettings = Record<string, string | number>;
 
+/** One column of a card: who asks, and the settings that differ from the card's own. */
+export type Variant = { label: string; persona?: string; options?: RunSettings; question?: string; history?: string[] };
+
+/** ask: one question, one column per persona or variant. The others open their own panel. */
+export type CardKind = "ask" | "playground" | "eval" | "parse" | "ocr" | "edit" | "map";
+
 export type Card = {
   phase_built: number;
+  kind?: CardKind;
   question: string;
   personas: string[];
+  variants?: Variant[];
+  sentences?: string[];
+  edit?: { slug: string; find: string; replace: string };
   options: RunSettings;
   focus?: string[];
   inspector?: InspectorTab;
@@ -338,7 +354,7 @@ export type ConceptCatalog = {
   live: number;
 };
 
-export type InspectorTab = "access" | "retrieved" | "audit" | "trace";
+export type InspectorTab = "access" | "retrieved" | "board" | "chunks" | "map" | "compare" | "audit" | "trace";
 
 export type StageStatus = "idle" | "running" | "done" | "blocked" | "skipped" | "error";
 
@@ -352,6 +368,7 @@ export type StageEvent = {
 
 export type StreamEvent =
   | StageEvent
+  | { type: "stage"; stage: string; status: "progress" | "skipped"; detail?: string; ms?: number }
   | { type: "persona"; persona: Persona }
   | { type: "result"; result: ControlResult }
   | { type: "error"; error: string };
@@ -396,11 +413,61 @@ export type AccessReport = {
   audit: AuditEntry;
 };
 
+export type BoardItem = { chunk_id: number; rank: number; score: number; doc: string; title: string; heading: string; kind?: string };
+
+/** What the retrieve and rerank stages did, list by list (for the Retrieval board). */
+export type Board = {
+  queries?: string[];
+  retriever?: string;
+  rrf_k?: number;
+  scope_docs?: number | null;
+  lists?: { key: string; kind: string; query: number; name: string; items: BoardItem[] }[];
+  fused?: { used: boolean; k: number; items: (BoardItem & { parts: { list: string; query: number; rank: number; rrf: number }[] })[] };
+  reranked?: { model: string; items: (BoardItem & { was: number })[] };
+  rerank_ms?: number;
+  threshold?: { min_score: number; dropped: number };
+  postfilter_dropped?: number;
+  mmr?: { lambda: number; steps: { chunk_id: number; was_rank: number; mmr: number; redundancy: number }[] };
+  compress?: { chars_before: number; chars_after: number };
+  expand?: { mode: string; chars: number[] };
+  distractors?: number;
+  long_context?: { documents: number; chars: number };
+  memory_store?: { vectors: number; load_ms: number };
+  splade_query_terms?: [string, number][];
+  order?: { chunk_id: number; kind: string; rank: number }[];
+};
+
 /** /ask and /ask/stream results carry who asked and what they could see. */
-export type ControlResult = Omit<AskResult, "model" | "timings"> & {
+export type ControlResult = Omit<AskResult, "model" | "timings" | "usage"> & {
   model: string | null;
-  timings: Partial<AskResult["timings"]> & { access_ms?: number };
+  timings: Partial<AskResult["timings"]> & Record<string, number | undefined>;
+  usage: AskResult["usage"] & { helper_cost_usd?: number; helper_calls?: { purpose: string; cost_usd: number }[] };
   blocked: boolean;
   persona: Persona;
   access: AccessReport;
+  board?: Board;
+  transform?: { question: string; queries: string[]; routing: { corpus: string; why: string } | null;
+                filters: Record<string, unknown> | null; hyde: string | null };
+  corpus?: string;
+  index?: IndexStatus & { stats?: Record<string, number> | null };
 };
+
+export type MapPoint = { id: number; x: number; y: number; doc: string; title: string; heading: string; source: string; visible: boolean };
+export type EmbeddingMap = { index_key: string; corpus: string; fit_ms: number; points: MapPoint[];
+  questions: { question: string; x: number; y: number; nearest: number[] }[] };
+
+export type Playground = { model: string; dims: number; full_dims: number; ms: number; sentences: string[]; norms: number[];
+  preview: number[][]; cosine: number[][]; l2: number[][]; dot: number[][] };
+
+export type EvalVariant = { label: string; options: RunSettings; index_key: string; chunks: number; seconds: number;
+  ms_per_question: number; summary: { n: number; recall: number; hit: number; rr: number; precision: number; top_score: number };
+  rows: { id: string; question: string; hit: boolean; first_rank: number | null; best_rank: number | null }[] };
+
+export type ParseCompare = { slug: string; page: number; pages: number;
+  versions: Record<string, { page_text: string; chars: number; tables: number | null; parse_seconds: number | null }> };
+
+export type OcrDemo = { slug: string; title: string; original: string; pdf_b64: string;
+  results: Record<"text_layer" | "docling" | "docling_ocr", { text: string; seconds: number; chars: number }> };
+
+export type EditResult = { slug: string; replaced?: number; restored?: boolean; reindexed_documents: number;
+  chunks_added: number; seconds: number; index_documents: number; index_chunks: number };

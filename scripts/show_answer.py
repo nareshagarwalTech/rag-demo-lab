@@ -13,5 +13,6 @@ for c in r["citations"]:
     print(f"      {c['url']}")
 u, t = r["usage"], r["timings"]
 print(f"\n  model {r['model']} · {u['input_tokens']} in / {u['output_tokens']} out · ${u['cost_usd']:.4f}")
-print(f"  retrieve {t['retrieve_ms']} ms · generate {t['generate_ms']} ms")
+retrieve_ms = t.get("retrieve_ms", t.get("embed_query_ms", 0) + t.get("search_ms", 0))
+print(f"  retrieve {retrieve_ms} ms · generate {t['generate_ms']} ms")
 print(f"  trace {r['trace_id']} → http://localhost:6006 (project rag-demo-lab)\n")

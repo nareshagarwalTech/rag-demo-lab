@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, askStream, ensureIndex, fmtUsd } from "@/lib/api";
-import type { Concept, ConceptCatalog, Config, InspectorTab, Persona, RunSettings, StageSchema, StreamEvent } from "@/lib/types";
+import { api, askStream, fmtUsd } from "@/lib/api";
+import type { Concept, ConceptCatalog, InspectorTab, Persona, RunSettings, StageSchema, StreamEvent, Variant } from "@/lib/types";
+import { EditPanel, EvalPanel, OcrPanel, ParsePanel, PlaygroundPanel } from "./CardPanels";
 import Catalog from "./Catalog";
 import Inspector from "./Inspector";
 import OptionsDrawer from "./OptionsDrawer";
@@ -84,6 +85,12 @@ export default function ControlRoom() {
   };
 
   const who = compare ? comparePersonas : [persona];
+  const kind = card?.kind || "ask";
+  // Columns: the card's variants (settings that differ), else one per persona.
+  const columns: Variant[] = card?.variants && kind !== "eval"
+    ? card.variants.map((v) => ({ ...v, persona: v.persona || card.personas[0] || persona }))
+    : who.map((pid) => ({ label: "", persona: pid }));
+  const asks = kind === "ask" || kind === "parse" || kind === "edit" || kind === "map";
 
   const run = async () => {
     if (!stages || !question.trim() || running) return;
@@ -92,34 +99,29 @@ export default function ControlRoom() {
     abort.current = ac;
     setRunning(true);
     setSelected(0);
-    const fresh = (pid: string): Run => ({ persona: byId.get(pid)!, stages: {}, result: null, error: null });
-    let current: Run[] = who.map(fresh);
+    const fresh = (v: Variant): Run => ({ persona: byId.get(v.persona!)!, label: v.label || undefined, question: v.question,
+      stages: {}, result: null, error: null });
+    let current: Run[] = columns.map(fresh);
     const update = (i: number, f: (r: Run) => Run) => {
       current = current.map((r, j) => (j === i ? f(r) : r));
       setRuns(current);
     };
     setRuns(current);
 
-    // An index for these chunk + embedding settings must exist first (built once, free).
-    try {
-      await ensureIndex(settings as unknown as Config, (j) =>
-        current.forEach((_, i) => update(i, (r) => ({ ...r, note: `Building index: ${j.progress.done || 0}/${j.progress.total || "?"} documents` }))));
-      current.forEach((_, i) => update(i, (r) => ({ ...r, note: undefined })));
-    } catch (e) {
-      current.forEach((_, i) => update(i, (r) => ({ ...r, note: undefined, error: (e as Error).message })));
-      setRunning(false);
-      return;
-    }
-
     const onEvent = (i: number) => (e: StreamEvent) => {
       if (e.type !== "stage") return;
+      if (e.stage === "index") { // the run builds the index it needs first (chunk + embed, free)
+        update(i, (r) => ({ ...r, note: e.status === "end" ? undefined : `Building the index for these settings: ${e.detail || ""}` }));
+        return;
+      }
       const status: StageState["status"] =
         e.status === "start" ? "running" : e.status === "blocked" ? "blocked" : e.detail?.startsWith("skipped") ? "skipped" : "done";
       update(i, (r) => ({ ...r, stages: { ...r.stages, [e.stage]: { status, ms: e.ms, detail: e.detail } } }));
     };
     await Promise.allSettled(
-      who.map((pid, i) =>
-        askStream({ question, config: settings, persona: pid }, onEvent(i), ac.signal)
+      columns.map((v, i) =>
+        askStream({ question: v.question || question, config: { ...settings, ...(v.options || {}) }, persona: v.persona!,
+                    history: v.history }, onEvent(i), ac.signal)
           .then((res) => update(i, (r) => {
             const st = { ...r.stages };
             for (const s of queryStages) if (!st[s.stage]) st[s.stage] = { status: "skipped" };
@@ -165,7 +167,8 @@ export default function ControlRoom() {
         )}
         <span className="grow" />
         <label className="row small" style={{ cursor: "pointer" }} title="Run the same question as several personas side by side">
-          <input type="checkbox" style={{ width: "auto" }} checked={compare} onChange={(e) => setCompare(e.target.checked)} /> Compare personas
+          <input type="checkbox" style={{ width: "auto" }} checked={compare} disabled={!!card?.variants}
+            onChange={(e) => setCompare(e.target.checked)} /> Compare personas
         </label>
         <label className="row small" style={{ cursor: "pointer" }} title="A short note on every panel, for audiences new to RAG">
           <input type="checkbox" style={{ width: "auto" }} checked={explain} onChange={(e) => setExplain(e.target.checked)} /> Explain
@@ -202,13 +205,32 @@ export default function ControlRoom() {
           </div>
         )}
 
-        <div className="row">
-          <input className="grow question" value={question} placeholder="Ask the handbook…"
-            onChange={(e) => setQuestion(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} />
-          <button className="btn primary" disabled={running || !question.trim()} onClick={run}>
-            {running ? <><span className="spinner" /> Running</> : compare ? `Run as ${who.length}` : "Run"}
-          </button>
-        </div>
+        {card && kind === "playground" && <PlaygroundPanel card={card} settings={settings} />}
+        {card && kind === "eval" && <EvalPanel card={card} settings={settings} />}
+        {card && kind === "ocr" && <OcrPanel />}
+        {card && kind === "parse" && <ParsePanel />}
+        {card && kind === "edit" && <EditPanel card={card} settings={settings} onRun={run} />}
+
+        {asks && (
+          <div className="row">
+            <input className="grow question" value={question} placeholder="Ask a question…"
+              onChange={(e) => setQuestion(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} />
+            <button className="btn primary" disabled={running || !question.trim()} onClick={run}>
+              {running ? <><span className="spinner" /> Running</> : columns.length > 1 ? `Run ${columns.length} columns` : "Run"}
+            </button>
+          </div>
+        )}
+        {asks && card?.variants && (
+          <div className="row wrap tiny" style={{ gap: 6 }}>
+            <span className="muted">Columns:</span>
+            {columns.map((v, i) => (
+              <span key={i} className="pill" title={JSON.stringify(v.options || {})}>
+                {v.label}{v.persona && card.personas.length > 1 ? ` · ${byId.get(v.persona)?.name}` : ""}
+              </span>
+            ))}
+            <span className="faint">each column = the options on the right plus its own changes</span>
+          </div>
+        )}
         {explain && (
           <div className="tiny muted">
             Each persona runs the full pipeline. The access stage sets its tenant and groups on the database session;
@@ -216,7 +238,7 @@ export default function ControlRoom() {
           </div>
         )}
 
-        {runs.length === 0 ? (
+        {!asks ? null : runs.length === 0 ? (
           <div className="note">Pick a live card on the left, or ask your own question as {compare ? "these personas" : byId.get(persona)?.name}.</div>
         ) : (
           <div className="run-cols" style={{ gridTemplateColumns: `repeat(${runs.length}, minmax(0, 1fr))` }}>
@@ -228,7 +250,7 @@ export default function ControlRoom() {
         )}
         {runs.some((r) => r.result) && <div className="tiny faint">This run cost {fmtUsd(cost)} in Claude calls.</div>}
 
-        <Inspector runs={runs} selected={selected} onSelect={setSelected} tab={tab} setTab={setTab} auditTick={auditTick} />
+        {asks && <Inspector runs={runs} selected={selected} onSelect={setSelected} tab={tab} setTab={setTab} auditTick={auditTick} />}
       </div>
 
       <OptionsDrawer stages={stages} settings={settings} base={base} focus={focus} explain={explain}

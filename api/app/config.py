@@ -17,16 +17,44 @@ def _env(name: str, default: str) -> str:
 
 @dataclass(frozen=True)
 class RunConfig:
+    # scope: which use case's documents a run searches
+    corpus: str = "policy"      # policy (handbook + Acme + uploads) | ops | filings | all
+    # parse (PDFs only)
+    parser: str = "docling"     # docling | plain
+    ocr: str = "off"            # off | on (Docling + RapidOCR, for scanned PDFs)
+    clean: str = "off"          # off | on: strip repeated boilerplate lines, drop near-duplicate chunks
     # chunk
-    chunker: str = _env("CHUNKER", "heading")  # heading | fixed
+    chunker: str = _env("CHUNKER", "heading")  # heading | fixed | recursive | semantic
     chunk_chars: int = int(_env("CHUNK_CHARS", "1800"))
     chunk_overlap: int = int(_env("CHUNK_OVERLAP", "200"))
+    contextual: str = "off"     # off | on: Claude writes a line of context for each chunk before embedding
     # embed
     embed_model: str = _env("EMBED_MODEL", "qwen3-embedding:0.6b")
     embed_dim: int = int(_env("EMBED_DIM", "1024"))
+    embed_dims: int = 0         # 0 = all; else search on the first N dimensions (Matryoshka truncation)
+    distance: str = "cosine"    # cosine | l2 | ip
+    store: str = "pgvector"     # pgvector | memory (a NumPy array, the starter-store way)
+    # query
+    condense: str = "off"       # off | on: rewrite a follow-up into a standalone question
+    query_transform: str = "none"  # none | rewrite | multi_query | hyde | decompose | step_back
+    routing: str = "off"        # off | on: Claude picks the corpus for the question
+    metadata_filter: str = "off"  # off | auto: Claude reads filters (region, year) from the question
     # retrieve
-    retriever: str = "vector"
+    context_mode: str = "rag"   # rag | none (no documents) | long (whole documents, long context)
+    access_mode: str = "prefilter"  # prefilter (row-level security in the query) | postfilter
+    retriever: str = "vector"   # vector | keyword | hybrid | splade | hybrid_splade
+    rrf_k: int = 60
+    representation: str = "chunks"  # chunks | chunks_summaries (RAPTOR-style document summaries too)
     top_k: int = int(_env("TOP_K", "5"))
+    min_score: float = 0.0      # drop hits scoring below this (0 = keep all)
+    mmr: float = 0.0            # 0 = off; else MMR lambda (1 = relevance only, lower = more diverse)
+    reranker: str = "none"      # none | bge | colbert | claude
+    rerank_candidates: int = 30
+    # assemble
+    expand: str = "none"        # none | neighbors | section (parent-child: send the whole section)
+    compress: str = "off"       # off | on: keep only the sentences that match the question
+    context_order: str = "relevance"  # relevance | reversed | middle (best chunk in the middle)
+    distractors: int = 0        # extra low-ranked chunks added around the hits (lost in the middle)
     # generate
     model: str = _env("CLAUDE_MODEL", "claude-sonnet-5-5")
     effort: str = _env("CLAUDE_EFFORT", "low")
@@ -38,11 +66,18 @@ class RunConfig:
     def as_dict(self) -> dict:
         return {k: getattr(self, k) for k in self.__dataclass_fields__}
 
+    # Settings that change what is stored. A setting at its default adds nothing to the key, so
+    # indexes built before the setting existed keep their key.
+    INDEX_EXTRAS = (("parser", "docling", "p"), ("ocr", "off", "ocr"), ("clean", "off", "clean"),
+                    ("contextual", "off", "ctx"))
+
     @property
     def index_key(self) -> str:
-        """The settings that change what is stored: chunking and embedding. Two configs that
+        """The settings that change what is stored: parsing, chunking and embedding. Two configs that
         differ only in retrieval or generation settings share one index."""
-        return f"{self.chunker}-{self.chunk_chars}-{self.chunk_overlap}|{self.embed_model}"
+        extra = "".join(f"|{tag}={getattr(self, k)}" for k, default, tag in self.INDEX_EXTRAS
+                        if getattr(self, k) != default)
+        return f"{self.chunker}-{self.chunk_chars}-{self.chunk_overlap}|{self.embed_model}{extra}"
 
 
 @dataclass(frozen=True)
@@ -60,6 +95,10 @@ class Settings:
     judge_model: str = _env("JUDGE_MODEL", "claude-opus-5-5")
     judge_effort: str = _env("JUDGE_EFFORT", "low")
     draft_model: str = _env("DRAFT_MODEL", "claude-sonnet-5-5")  # drafts golden sets
+    # small, cheap calls inside the pipeline: query transforms, routing, contextual chunks, summaries
+    helper_model: str = _env("HELPER_MODEL", "claude-haiku-5-5")
+    models_url: str = _env("MODELS_URL", "http://localhost:8002")
+    data_dir: str = _env("DATA_DIR", "/data")
     cors_origins: str = _env("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
 
 

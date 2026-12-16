@@ -2,6 +2,7 @@ import type {
   AskResult, AuditEntry, ConceptCatalog, Config, ControlResult, Doc, DocChunks, Persona, RunSettings, StageSchema,
   StreamEvent, DraftResult, EvalListItem, EvalResult, Experiment, ExperimentSummary,
   GoldenQ, GoldenQuestion, GoldenSet, GoldenSetSummary, IndexStatus, Job, NamedConfig, Options,
+  EditResult, EmbeddingMap, EvalVariant, OcrDemo, ParseCompare, Playground,
 } from "./types";
 
 export const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -92,12 +93,27 @@ export const api = {
   personas: () => req<{ default: string; personas: Persona[] }>("/personas"),
   concepts: () => req<ConceptCatalog>("/concepts"),
   audit: (limit = 20) => req<AuditEntry[]>(`/audit?limit=${limit}`),
+  corpora: () => req<{ corpora: { corpus: string; documents: number; chars: number }[]; loading: Record<string, unknown> }>("/corpora"),
+  playground: (sentences: string[], model?: string, dims = 0) => post<Playground>("/embed/playground", { sentences, model, dims }),
+  map: (options: RunSettings, questions: string[], persona?: string) => post<EmbeddingMap>("/map", { options, questions, persona }),
+  docChunks: (slug: string, options: RunSettings) =>
+    req<DocChunks>(`/documents/${encodeURIComponent(slug)}?` + new URLSearchParams(
+      Object.fromEntries(["chunker", "chunk_chars", "chunk_overlap", "embed_model"].filter((k) => options[k] !== undefined)
+        .map((k) => [k, String(options[k])])))),
+  editDoc: (slug: string, find: string, replace: string, options: RunSettings) =>
+    post<EditResult>(`/documents/${encodeURIComponent(slug)}/edit`, { find, replace, options }),
+  restoreDoc: (slug: string, options: RunSettings) => post<EditResult>(`/documents/${encodeURIComponent(slug)}/restore`, options),
+  parseCompare: (slug?: string, page?: number) =>
+    req<ParseCompare>(`/parse/compare?` + new URLSearchParams({ ...(slug ? { slug } : {}), ...(page ? { page: String(page) } : {}) })),
+  ocrDemo: (slug?: string) => post<OcrDemo>("/ocr/demo", slug ? { slug } : {}),
+  evalCompare: (variants: { label: string; options: RunSettings }[], golden_set_id?: number | null) =>
+    post<{ golden_set_id: number; golden_set: string; variants: EvalVariant[] }>("/eval/compare", { variants, golden_set_id }),
 };
 
 /** One run through POST /ask/stream: calls onEvent as each stage starts and ends, and
  *  resolves with the result (or rejects with the run's error). */
 export async function askStream(
-  body: { question: string; config: RunSettings; persona: string; score?: boolean },
+  body: { question: string; config: RunSettings; persona: string; score?: boolean; history?: string[] },
   onEvent: (e: StreamEvent) => void,
   signal?: AbortSignal,
 ): Promise<ControlResult> {

@@ -44,6 +44,7 @@ services:
       CORPUS_DIR: /data/handbook
       GOLDEN_FILE: /data/golden/policy_desk.jsonl
       PARSER_URL: http://parser:8001
+      MODELS_URL: http://models:8002
       CORS_ORIGINS: http://localhost:3100,http://127.0.0.1:3100
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -60,7 +61,14 @@ services:
         condition: service_started
 
   parser:
+    restart: unless-stopped
     build: ./parser   # Docling, CPU only; reached by the API, not published to the Mac
+
+  models:
+    restart: unless-stopped
+    build: ./models   # fastembed (ONNX, CPU): reranker, SPLADE, ColBERT; reached by the API only
+    volumes:
+      - models-cache:/cache         # model weights, downloaded from Hugging Face on first use
 
   web:
     build:
@@ -76,3 +84,4 @@ services:
 volumes:
   pgdata:
   phoenix:
+  models-cache:

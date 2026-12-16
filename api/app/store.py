@@ -10,7 +10,7 @@ import json
 import psycopg
 from pgvector.psycopg import register_vector
 
-from .access import init_access, label_for
+from .access import READER_ROLE, _POLICY, init_access, label_for
 from .config import SETTINGS
 
 
@@ -108,6 +108,70 @@ def init_schema(conn: psycopg.Connection) -> None:
         """
     )
     init_access(conn)  # access labels, row-level security, audit log
+    conn.execute(
+        f"""
+        ALTER TABLE indexes ADD COLUMN IF NOT EXISTS stats JSONB;
+        -- Phase 2. Keyword search: Postgres full-text over heading, context line and text.
+        ALTER TABLE chunks ADD COLUMN IF NOT EXISTS context TEXT;      -- contextual retrieval line
+        ALTER TABLE chunks ADD COLUMN IF NOT EXISTS page INT;          -- PDF page the chunk starts on
+        ALTER TABLE chunks ADD COLUMN IF NOT EXISTS tsv tsvector GENERATED ALWAYS AS
+            (to_tsvector('english', coalesce(heading, '') || ' ' || coalesce(context, '') || ' ' || text)) STORED;
+        CREATE INDEX IF NOT EXISTS chunks_tsv ON chunks USING gin (tsv);
+
+        -- One parsed text per (PDF, parser, OCR setting): the parse stage's output, kept so the
+        -- parser can be switched without parsing again. documents.content is the default parse.
+        CREATE TABLE IF NOT EXISTS doc_versions (
+            doc_id INT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            parser TEXT NOT NULL,
+            ocr TEXT NOT NULL,
+            content TEXT NOT NULL,
+            page_starts JSONB,
+            meta JSONB NOT NULL DEFAULT '{{}}',
+            PRIMARY KEY (doc_id, parser, ocr)
+        );
+        -- SPLADE vectors (learned sparse), one per chunk, built on first use.
+        CREATE TABLE IF NOT EXISTS chunk_sparse (
+            chunk_id INT PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
+            vec sparsevec(30522) NOT NULL,
+            top_terms JSONB
+        );
+        -- Contextual retrieval: the line Claude wrote for a chunk, cached by its text.
+        CREATE TABLE IF NOT EXISTS context_cache (
+            doc_id INT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            text_md5 TEXT NOT NULL,
+            context TEXT NOT NULL,
+            PRIMARY KEY (doc_id, text_md5)
+        );
+        -- RAPTOR-style summaries: one per document (level 1) and one per corpus (level 2), embedded.
+        CREATE TABLE IF NOT EXISTS summaries (
+            id SERIAL PRIMARY KEY,
+            doc_id INT REFERENCES documents(id) ON DELETE CASCADE,
+            corpus TEXT NOT NULL,
+            level INT NOT NULL,
+            embed_model TEXT NOT NULL,
+            title TEXT NOT NULL,
+            text TEXT NOT NULL,
+            embedding vector NOT NULL,
+            tenant TEXT,
+            access_groups TEXT[] NOT NULL DEFAULT '{{}}'
+        );
+        GRANT SELECT ON chunk_sparse, summaries TO {READER_ROLE};
+        ALTER TABLE summaries ENABLE ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS persona_read ON summaries;
+        CREATE POLICY persona_read ON summaries FOR SELECT TO {READER_ROLE} USING ({_POLICY});
+        """)
+
+
+# Which documents each use case searches. Uploads join the policy desk, as before Phase 2.
+CORPORA = {"policy": ("handbook", "acme", "upload"), "ops": ("ops",), "filings": ("filings",)}
+
+
+def corpus_docs(conn, corpus: str) -> list[str] | None:
+    """The slugs of a corpus ("all": None, meaning every document)."""
+    if corpus == "all" or corpus not in CORPORA:
+        return None
+    return [r[0] for r in conn.execute("SELECT slug FROM documents WHERE source = ANY(%s) ORDER BY id",
+                                       (list(CORPORA[corpus]),)).fetchall()]
 
 
 def upsert_document(conn, slug, title, url, content, source="handbook", kind="md", meta=None) -> int:

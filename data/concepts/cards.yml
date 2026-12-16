@@ -70,6 +70,601 @@ cards:
       answer can be traced to the stage that caused it.
 
 # The card that runs when no concept is picked.
+  # ------------------------------------------------------------------ Phase 2, stage 1: foundations
+
+  rag-vs-no-rag-vs-long-context:
+    phase_built: 2
+    question: What is the nightly hotel cap for business trips to European capitals?
+    personas: [employee]
+    variants:
+      - {label: "No RAG (model only)", options: {context_mode: none}}
+      - {label: "RAG (top 5 chunks)", options: {context_mode: rag}}
+      - {label: "Long context (whole documents)", options: {context_mode: long}}
+    options: {}
+    focus: [retrieve, generate]
+    inspector: compare
+    watch: >-
+      Without retrieval Claude can only guess at a generic figure (or say it can't know Acme's policy).
+      RAG answers €210 with a citation from a few thousand tokens. Long context also gets it right, but the
+      Compare tab shows it reading about 30 times the tokens at about 15 times the cost.
+    explain: >-
+      RAG puts the few passages that matter in front of the model. Pasting whole documents works while they
+      fit, but every question pays for every page, and the right page has to be one of the pages you pasted.
+
+  tokens-and-context-window:
+    phase_built: 2
+    question: How many weeks of paid parental leave does GitLab provide?
+    personas: [employee]
+    variants:
+      - {label: "Top 3 chunks", options: {top_k: 3}}
+      - {label: "Top 20 chunks", options: {top_k: 20}}
+      - {label: "Whole documents", options: {context_mode: long}}
+    options: {}
+    focus: [retrieve, assemble]
+    inspector: compare
+    watch: >-
+      Each column's footer shows input tokens and cost. Three chunks are about 2,000 tokens; twenty are about
+      10,000; whole documents are around 30,000. The answer is the same in all three: the extra tokens buy nothing.
+    explain: >-
+      Everything sent to the model is counted in tokens (roughly 4 characters each) and billed per token. The
+      context window caps how much fits in one call; top-k and the assembly budget decide how much of it you use.
+
+  lost-in-the-middle:
+    phase_built: 2
+    question: How many vacation days does an Acme employee get after ten years of service?
+    personas: [employee]
+    variants:
+      - {label: "Key chunk first", options: {top_k: 1, distractors: 20, context_order: relevance}}
+      - {label: "Key chunk in the middle", options: {top_k: 1, distractors: 20, context_order: middle}}
+      - {label: "Key chunk last", options: {top_k: 1, distractors: 20, context_order: reversed}}
+    options: {}
+    focus: [assemble]
+    inspector: board
+    watch: >-
+      The best chunk is placed among 20 low-ranked distractors, first, in the middle or last (the Retrieval board's
+      order line shows where). Current Claude models usually still find it: the effect the paper measured is much
+      weaker than it was, but watch the citations and the answer's confidence change with position.
+    explain: >-
+      Models attend most to the start and end of a long prompt. Keep the context short, and put the best passages
+      at the edges, not buried in the middle. A single run per position is an anecdote; Phase 5's eval harness
+      repeats it to get a rate.
+
+  embeddings:
+    phase_built: 2
+    kind: playground
+    question: ""
+    personas: [employee]
+    sentences:
+      - How many weeks of parental leave do I get?
+      - What is the policy on time off after having a baby?
+      - Can I bring my dog to the office?
+      - My pod keeps restarting after a deploy.
+      - The container exits and Kubernetes restarts it in a loop.
+      - A bank is a place to keep money.
+      - We sat on the bank of the river.
+    options: {}
+    focus: [embed]
+    watch: >-
+      Sentences that mean the same thing score high (parental leave and time off after a baby; a restarting pod and
+      a crash loop) even with no words in common. The two "bank" sentences share a word but not a meaning, and score
+      lower. Edit the sentences and embed again.
+    explain: >-
+      An embedding model turns text into a list of numbers (1,024 here) so that similar meanings land close together.
+      Search then becomes "find the nearest vectors to the question's vector".
+
+  distance-measures:
+    phase_built: 2
+    kind: eval
+    question: ""
+    personas: [employee]
+    variants:
+      - {label: "Cosine, all 1,024 dims", options: {distance: cosine}}
+      - {label: "Dot product, all dims", options: {distance: ip}}
+      - {label: "Euclidean (L2), all dims", options: {distance: l2}}
+      - {label: "Cosine, first 128 dims", options: {distance: cosine, embed_dims: 128}}
+      - {label: "Dot product, first 128 dims", options: {distance: ip, embed_dims: 128}}
+    options: {}
+    focus: [retrieve]
+    watch: >-
+      With the full vectors the three measures score identically: Qwen3 vectors have length 1, and for unit vectors
+      cosine, dot product and L2 give the same order. Cut to 128 dimensions the vectors are no longer unit length,
+      and dot product drifts from cosine.
+    explain: >-
+      Cosine compares direction only; dot product also rewards length; L2 is straight-line distance. Normalize your
+      vectors (most embedding models already do) and the choice stops mattering.
+
+  dimensions:
+    phase_built: 2
+    kind: eval
+    question: ""
+    personas: [employee]
+    variants:
+      - {label: "1,024 dims (all)", options: {embed_dims: 0}}
+      - {label: "512 dims", options: {embed_dims: 512}}
+      - {label: "256 dims", options: {embed_dims: 256}}
+      - {label: "128 dims", options: {embed_dims: 128}}
+      - {label: "64 dims", options: {embed_dims: 64}}
+    options: {}
+    focus: [retrieve]
+    watch: >-
+      Recall@5 barely moves (88% with all 1,024 dimensions, 81% with 64) because Qwen3-Embedding is trained
+      Matryoshka-style, so its first dimensions carry the most meaning. MRR tells the rest: it falls from 0.80 to
+      0.60, so the right chunk is still found but ranked lower. With 26 questions, one question is about 4 points.
+    explain: >-
+      Each vector here is 1,024 floats (4 KB). Truncating to the first N dimensions cuts storage and search time in
+      proportion; whether quality survives depends on the model being trained for it.
+
+  lexical-vs-semantic-search:
+    phase_built: 2
+    question: What does error E-4012 mean?
+    personas: [employee]
+    variants:
+      - {label: "Error code · dense", options: {corpus: ops, retriever: vector}}
+      - {label: "Error code · keyword", options: {corpus: ops, retriever: keyword}}
+      - {label: "Paraphrase · dense", question: "How much time off do I get after having a baby?", options: {corpus: policy, retriever: vector}}
+      - {label: "Paraphrase · keyword", question: "How much time off do I get after having a baby?", options: {corpus: policy, retriever: keyword}}
+    options: {}
+    focus: [retrieve]
+    inspector: board
+    watch: >-
+      Keyword search puts the runbook with the exact code E-4012 first; dense search ranks it lower, behind pages
+      that are merely about errors. For the paraphrase it flips: dense finds the parental leave policy, keyword
+      search matches "time off" and "baby" in the wrong places.
+    explain: >-
+      Keyword search (BM25-style; Postgres full-text here) matches the words you typed, which is what you want for
+      codes, names and part numbers. Dense search matches meaning. Hybrid search (stage 3) runs both.
+
+  starter-vs-production-stores:
+    phase_built: 2
+    kind: eval
+    question: ""
+    personas: [employee]
+    variants:
+      - {label: "pgvector (Postgres)", options: {store: pgvector}}
+      - {label: "In-memory NumPy array", options: {store: memory}}
+    options: {}
+    focus: [retrieve]
+    watch: >-
+      Identical recall and MRR: both do exact search over the same vectors. The in-memory store is about three times
+      slower here only because it reloads every vector for each question; the real difference is everything around
+      search: it has no filters, persistence or access policy of its own (here the policy is applied while loading).
+    explain: >-
+      A starter store (FAISS, Chroma, a NumPy array) is fine for a demo. A production store adds persistence,
+      metadata filters, row-level security, backups and approximate indexes (HNSW) for millions of vectors.
+
+  rag-vs-fine-tuning:
+    phase_built: 2
+    kind: edit
+    question: How many vacation days does an Acme employee get after five years?
+    personas: [employee]
+    edit: {slug: acme__vacation-allowance, find: "It increases to 20 days after five years", replace: "It increases to 23 days after five years"}
+    options: {}
+    focus: [retrieve, generate]
+    inspector: retrieved
+    watch: >-
+      Ask first (20 days), then edit the policy: one document is re-chunked and re-embedded in about a second, and the
+      next answer says 23 days with a citation to the edited text. Restore the original when you are done.
+    explain: >-
+      Knowledge that changes belongs in documents you retrieve, not in model weights. A fine-tuned model would need a
+      new training run to learn the new number, and could still not cite where it came from.
+
+  # ------------------------------------------------------------------ stage 2: ingestion and chunking
+
+  parsing:
+    phase_built: 2
+    kind: parse
+    question: What were total revenues and net income for the year ended June 30, 2024?
+    personas: [employee]
+    variants:
+      - {label: "Plain text layer", options: {corpus: filings, parser: plain}}
+      - {label: "Docling (layout + tables)", options: {corpus: filings, parser: docling}}
+    options: {}
+    focus: [retrieve]
+    inspector: retrieved
+    watch: >-
+      The panel shows the income statement page both ways. This filing has a clean text layer, so plain text keeps each
+      row's numbers in order, but nothing ties 1,928,490 to the 2024 column except its position. Docling rebuilds a
+      Markdown table with the year in every column header, and its chunks carry section headings (the plain index has
+      none). Revenues were $1,928.5 million and net income $350.0 million; compare which page each column cites.
+    explain: >-
+      PDFs store positioned characters, not structure. A layout parser rebuilds reading order, headings and tables, so
+      chunks keep a table's numbers next to their labels.
+
+  ocr:
+    phase_built: 2
+    kind: ocr
+    question: ""
+    personas: [employee]
+    options: {}
+    focus: [parse]
+    watch: >-
+      The scan has no text layer, so a plain loader and Docling without OCR find nothing (an empty chunk that will
+      never be retrieved). With OCR on, the policy text comes back, with the odd character misread.
+    explain: >-
+      Scanned contracts, faxes and photographed forms are images. OCR turns pixels back into text; it is slower and
+      imperfect, so turn it on for the documents that need it.
+
+  cleaning-and-deduplication:
+    phase_built: 2
+    question: What were total revenues for the year ended June 30, 2025?
+    personas: [employee]
+    variants:
+      - {label: "Raw", options: {corpus: filings, clean: "off"}}
+      - {label: "Boilerplate stripped + deduplicated", options: {corpus: filings, clean: "on"}}
+    options: {}
+    focus: [retrieve]
+    inspector: retrieved
+    watch: >-
+      The column footers show the index for each: cleaning strips lines repeated on every page (running headers,
+      page footers) and drops chunks that are exact repeats, here whole risk-factor passages the three annual reports
+      share word for word.
+    explain: >-
+      Repeated boilerplate wastes index space and crowds results with near-identical chunks. Clean before you chunk;
+      deduplicate after.
+
+  chunking-strategy:
+    phase_built: 2
+    question: How many vacation days does an Acme employee get after five years?
+    personas: [employee]
+    variants:
+      - {label: "Heading-aware", options: {chunker: heading}}
+      - {label: "Fixed size", options: {chunker: fixed}}
+      - {label: "Recursive", options: {chunker: recursive}}
+      - {label: "Semantic", options: {chunker: semantic}}
+    options: {chunk_chars: 600, chunk_overlap: 0}
+    focus: [retrieve]
+    inspector: chunks
+    watch: >-
+      Same 600-character budget, four ways to cut. Heading-aware and fixed-size keep "It increases to 20 days after five
+      years" next to the 15-day sentence, and answer. Recursive and semantic cut between them, so the best chunk lacks
+      the number and Claude says it doesn't know. Open the Chunks tab and switch columns to see where each one cut.
+    explain: >-
+      A chunk is what gets embedded and what the model reads. Cut where the meaning breaks, so each chunk can be
+      understood on its own.
+
+  chunk-size-and-overlap:
+    phase_built: 2
+    kind: eval
+    question: ""
+    personas: [employee]
+    variants:
+      - {label: "400 chars, no overlap", options: {chunk_chars: 400, chunk_overlap: 0}}
+      - {label: "900 chars, 100 overlap", options: {chunk_chars: 900, chunk_overlap: 100}}
+      - {label: "1,800 chars, 200 overlap (default)", options: {chunk_chars: 1800, chunk_overlap: 200}}
+      - {label: "3,600 chars, 400 overlap", options: {chunk_chars: 3600, chunk_overlap: 400}}
+    options: {}
+    focus: [chunk]
+    watch: >-
+      400-character chunks score worst (83% recall@5): each holds too little of the answer. On this golden set 900
+      characters with 100 overlap scores best (94%, MRR 0.84), above the 1,800 default; 3,600 matches its recall
+      but sends four times the text per chunk. With 26 questions one question is about 4 points, so test on yours.
+    explain: >-
+      There is no universal best size. Measure it on your own questions, as this card does on the golden set.
+
+  parent-child-retrieval:
+    phase_built: 2
+    question: What are all the steps to request parental leave at GitLab?
+    personas: [employee]
+    variants:
+      - {label: "Small chunks only", options: {expand: none}}
+      - {label: "Small chunk matched, whole section sent", options: {expand: section}}
+    options: {chunk_chars: 500, chunk_overlap: 50, chunker: recursive}
+    focus: [retrieve, assemble]
+    inspector: board
+    watch: >-
+      Both columns search the same small chunks. The second sends each matched chunk's whole parent section to Claude
+      instead (the board's expand line shows the sizes), so the answer can list every step.
+    explain: >-
+      Small chunks match precisely; large passages answer completely. Parent-child retrieval searches the small ones
+      and sends the large ones.
+
+  raptor-and-multi-representation:
+    phase_built: 2
+    question: Summarize the benefits GitLab offers.
+    personas: [employee]
+    variants:
+      - {label: "Chunks only", options: {representation: chunks}}
+      - {label: "Chunks + document and collection summaries", options: {representation: chunks_summaries}}
+    options: {}
+    focus: [retrieve]
+    inspector: board
+    watch: >-
+      A broad question matches no single chunk well. With summaries indexed too, the board's Summaries list shows
+      document summaries matching first, and the answer covers the whole topic instead of one corner of it.
+    explain: >-
+      RAPTOR-style indexing adds summaries (of each document, and of the whole collection) as extra searchable
+      entries, so broad questions match a summary and narrow ones still match a chunk. Claude Haiku writes them once.
+
+  metadata:
+    phase_built: 2
+    question: What is the current hotel cap per night in European capitals?
+    personas: [employee]
+    variants:
+      - {label: "No metadata filter", options: {metadata_filter: "off", top_k: 3}}
+      - {label: "Filters read from the question", options: {metadata_filter: auto, top_k: 3}}
+    options: {}
+    focus: [transform, retrieve]
+    inspector: board
+    watch: >-
+      Three Acme travel policies look alike: Europe current (€210), Europe 2023 superseded (€150) and United States.
+      Without a filter the superseded page competes; with filters (region EU, status current) only the current Europe
+      policy is searched.
+    explain: >-
+      Store fields such as region, date and status with each document, and filter on them before ranking. Here Claude
+      Haiku reads the filter values from the question.
+
+  contextual-retrieval:
+    phase_built: 2
+    question: How many vacation days does an Acme employee get after five years?
+    personas: [employee]
+    variants:
+      - {label: "Plain chunks", options: {contextual: "off"}}
+      - {label: "Chunks with a context line", options: {contextual: "on"}}
+    options: {chunker: fixed, chunk_chars: 300, chunk_overlap: 0, top_k: 5}
+    focus: [chunk, retrieve]
+    inspector: retrieved
+    watch: >-
+      Cut into 300-character pieces, the sentence "It increases to 20 days after five years" lands in a chunk that never
+      says what "it" is. Plain chunks: Claude finds the policy's opening but not the number, and says it doesn't know.
+      With context lines (open Retrieved chunks to read them) the Acme chunks rise and the answer is 20 days.
+      Writing the lines for the 2,295 chunks of the policy corpus costs about $0.43 and 6 minutes, once.
+    explain: >-
+      Before embedding, an LLM writes one sentence placing each chunk in its document. The sentence is embedded and
+      keyword-indexed with the chunk. It costs one small call per chunk, once, with the document prompt-cached.
+
+  incremental-indexing:
+    phase_built: 2
+    kind: edit
+    question: What is the hotel cap per night in European capitals?
+    personas: [employee]
+    edit: {slug: acme__travel-policy-europe-2026, find: "€210", replace: "€230"}
+    options: {}
+    focus: [retrieve]
+    watch: >-
+      Edit one page: only that document's chunks are dropped and rebuilt (one document, a handful of chunks, about a
+      second); the rest of the index is untouched. The next answer reads €230. Restore the original afterwards.
+    explain: >-
+      Re-index what changed, not everything. Each chunk records the document it came from, so a changed document
+      replaces just its own chunks.
+
+  # ------------------------------------------------------------------ stage 3: retrieval, query translation, reranking
+
+  top-k-and-score-threshold:
+    phase_built: 2
+    question: Can I expense a standing desk for my home office?
+    personas: [employee]
+    variants:
+      - {label: "k = 3", options: {top_k: 3}}
+      - {label: "k = 15", options: {top_k: 15}}
+      - {label: "k = 15, min similarity 0.55", options: {top_k: 15, min_score: 0.55}}
+    options: {}
+    focus: [retrieve]
+    inspector: compare
+    watch: >-
+      More chunks mean more input tokens and more loosely related passages. The threshold drops the weak matches
+      (the board shows how many), keeping the context short without missing the strong ones.
+    explain: >-
+      Top-k sets how many passages Claude reads; a minimum similarity score stops low-quality matches filling the
+      slots when only a few are relevant.
+
+  pre-filter-vs-post-filter:
+    phase_built: 2
+    question: What benefits do I get?
+    personas: [contractor]
+    variants:
+      - {label: "Post-filter (search, then drop)", options: {access_mode: postfilter}}
+      - {label: "Pre-filter (row-level security)", options: {access_mode: prefilter}}
+    options: {}
+    focus: [access, retrieve]
+    inspector: board
+    watch: >-
+      As a contractor: post-filtering takes the 30 nearest chunks from everything, then drops the ones a contractor
+      can't read. Here that is all 30 (the board counts the drops), so there is nothing left to answer from.
+      Pre-filtering searches only readable chunks, finds the contractor handbook, and the contractor learns what
+      actually applies to them.
+    explain: >-
+      Filter inside the search, not after it. Post-filtering also leaks (timing and counts reveal hidden matches) and
+      wastes the top-k on chunks the user will never see.
+
+  hybrid-search-and-rrf:
+    phase_built: 2
+    question: kubectl CrashLoopBackOff fix
+    personas: [employee]
+    variants:
+      - {label: "Dense", options: {retriever: vector}}
+      - {label: "Keyword", options: {retriever: keyword}}
+      - {label: "Hybrid (RRF)", options: {retriever: hybrid}}
+    options: {corpus: ops}
+    focus: [retrieve]
+    inspector: board
+    watch: >-
+      Open the third column's Retrieval board: the dense and keyword lists side by side, then the fused list with
+      each chunk's RRF arithmetic (v3+k1 means rank 3 in the vector list and 1 in the keyword list).
+    explain: >-
+      Reciprocal rank fusion adds 1 / (k + rank) from each list, so a chunk ranked well by both wins, and no score
+      scales need to be compared.
+
+  learned-sparse-retrieval:
+    phase_built: 2
+    question: kubectl CrashLoopBackOff fix
+    personas: [employee]
+    variants:
+      - {label: "Keyword (full-text)", options: {retriever: keyword}}
+      - {label: "SPLADE", options: {retriever: splade}}
+      - {label: "Dense + SPLADE (RRF)", options: {retriever: hybrid_splade}}
+    options: {corpus: ops}
+    focus: [retrieve]
+    inspector: board
+    watch: >-
+      The board lists the terms SPLADE expanded the question into, with weights: crash, loop, restart, pod… words you
+      didn't type but documents use. SPLADE vectors for the corpus are built once (about 8 minutes for the ops corpus
+      on this machine; scripts/warm.sh does it ahead of a demo).
+    explain: >-
+      SPLADE is a model that writes a sparse, weighted bag of words for each text, including related terms. It keeps
+      keyword search's exactness and adds some of dense search's recall.
+
+  mmr-diversity:
+    phase_built: 2
+    question: What are the different kinds of leave I can take?
+    personas: [employee]
+    variants:
+      - {label: "Relevance only", options: {mmr: 0}}
+      - {label: "MMR λ = 0.7", options: {mmr: 0.7}}
+    options: {}
+    focus: [retrieve]
+    inspector: compare
+    watch: >-
+      Relevance alone takes the five nearest chunks, several of them from the same two pages. MMR picks each next chunk
+      for being relevant and unlike those already picked (the board shows each pick's redundancy): it reaches pages
+      ranked 7th and 13th, but one of them is the relocation page, so diversity can add noise too. Try other λ values.
+    explain: >-
+      Maximal marginal relevance picks each next passage for being relevant and unlike the ones already picked.
+
+  query-rewriting-and-multi-query:
+    phase_built: 2
+    question: can i get money back for my wfh desk thing?
+    personas: [employee]
+    variants:
+      - {label: "As typed", options: {query_transform: none}}
+      - {label: "Rewritten", options: {query_transform: rewrite}}
+      - {label: "Three variants, fused", options: {query_transform: multi_query}}
+    options: {}
+    focus: [transform, retrieve]
+    inspector: board
+    watch: >-
+      Claude Haiku rewrites the casual question in the handbook's words, or writes three phrasings whose results are
+      fused. The board lists the queries; the Embedding map shows where the rewritten question lands.
+    explain: >-
+      Users don't type the way documents are written. A cheap model call can translate the question before the search.
+
+  decomposition-and-step-back:
+    phase_built: 2
+    question: Compare total revenues and net income for the years ended June 30, 2024 and June 30, 2026.
+    personas: [employee]
+    variants:
+      - {label: "As asked", options: {query_transform: none}}
+      - {label: "Decomposed into sub-questions", options: {query_transform: decompose}}
+      - {label: "Plus a step-back question", options: {query_transform: step_back}}
+    options: {corpus: filings, top_k: 8}
+    focus: [transform, retrieve]
+    inspector: board
+    watch: >-
+      One search for a two-year comparison tends to find one year. Decomposed, each sub-question gets its own list on
+      the board, and both years' income statements reach the answer. (Wording matters here too: the filings say
+      "year ended June 30, 2024", and a question that says "fiscal 2024" matches Note 1's definition of the fiscal
+      year instead of the figures. Try it.) Step-back can hurt: its broad question pulls in generic "key components
+      of results" sections that crowd out the figures.
+    explain: >-
+      Multi-part questions are several searches. Step-back adds a broader question for background.
+
+  hyde:
+    phase_built: 2
+    question: Can I expense a phone?
+    personas: [employee]
+    variants:
+      - {label: "Question as is", options: {query_transform: none}}
+      - {label: "HyDE", options: {query_transform: hyde}}
+    options: {}
+    focus: [transform, retrieve]
+    inspector: board
+    watch: >-
+      HyDE has Claude write a short, made-up answer and searches with that instead: it reads like a policy page, so it
+      lands nearer the expense policy. The board shows the hypothetical passage.
+    explain: >-
+      Hypothetical document embeddings: questions and answers look different, so search with something shaped like
+      an answer. The invented details don't matter; only where its vector lands.
+
+  conversational-condensing:
+    phase_built: 2
+    question: and for contractors?
+    personas: [hr]
+    variants:
+      - {label: "Follow-up as typed", history: ["Do employees get paid time off?"], options: {condense: "off"}}
+      - {label: "Condensed to a standalone question", history: ["Do employees get paid time off?"], options: {condense: "on"}}
+    options: {}
+    focus: [transform, retrieve]
+    inspector: board
+    watch: >-
+      Asked alone, "and for contractors?" has no topic: Claude says it is ambiguous and summarizes contractor pages in
+      general. Condensed with the earlier question it becomes "Do independent contractors get paid time off?", and the
+      contractor handbook (which HR can read) gives a direct, cited no.
+    explain: >-
+      In a chat, follow-ups lean on earlier turns. Rewrite them into standalone questions before searching.
+
+  routing-and-query-construction:
+    phase_built: 2
+    question: What were total revenues for the years ended June 30, 2024 and June 30, 2026?
+    personas: [employee]
+    variants:
+      - {label: "No routing (policy desk)", options: {routing: "off", corpus: policy}}
+      - {label: "Routed by Claude", options: {routing: "on", corpus: policy}}
+      - {label: "Routed + fiscal-year filter", options: {routing: "on", metadata_filter: auto, corpus: policy}}
+    options: {}
+    focus: [transform, retrieve]
+    inspector: board
+    watch: >-
+      Searching the policy desk finds nothing about revenue. With routing, Claude Haiku sends the question to the
+      filings corpus (the run's transform step says why); with the filter it also keeps only the reports for the
+      years asked about. Phase 4 adds routing to SQL over a figures table.
+    explain: >-
+      With several knowledge sources, decide which one a question belongs to before you search, and turn what you can
+      into structured filters.
+
+  reranking:
+    phase_built: 2
+    question: Why can't the nodes pull our images from the private registry?
+    personas: [employee]
+    variants:
+      - {label: "No reranker", options: {reranker: none}}
+      - {label: "Cross-encoder (bge-reranker-v2-m3)", options: {reranker: bge}}
+      - {label: "Claude Haiku as reranker", options: {reranker: claude}}
+    options: {corpus: ops, rerank_candidates: 30}
+    focus: [rerank]
+    inspector: board
+    watch: >-
+      Dense search ranks the generic Kubernetes pages on private registries first and Acme's own runbook 6th, so Claude
+      can only give general advice. The cross-encoder reads the question with each of 30 candidates and lifts the
+      runbook to 1st (the board's arrows show every move); Claude Haiku as reranker does the same and also brings a
+      second runbook section into the top 5, which gives the fullest answer. Note the milliseconds each adds.
+    explain: >-
+      Retrieval is fast but shallow: it compares two vectors made separately. A reranker reads question and passage
+      together, which is slower and much sharper, so use it on a short candidate list.
+
+  late-interaction-colbert:
+    phase_built: 2
+    question: Why can't the nodes pull our images from the private registry?
+    personas: [employee]
+    variants:
+      - {label: "Dense only", options: {reranker: none}}
+      - {label: "ColBERTv2 (late interaction)", options: {reranker: colbert}}
+    options: {corpus: ops, rerank_candidates: 30}
+    focus: [rerank]
+    inspector: board
+    watch: >-
+      ColBERT keeps one vector per token and scores each question token against its best match in the passage
+      (MaxSim). It re-orders the same 30 candidates; compare its moves with the cross-encoder's on the Reranking card.
+      The first run downloads the model (about 25 seconds).
+    explain: >-
+      Late interaction sits between dense search (one vector per text) and a cross-encoder (full attention):
+      token-level matching that can still be precomputed for documents.
+
+  context-compression:
+    phase_built: 2
+    question: How many weeks of paid parental leave does GitLab provide?
+    personas: [employee]
+    variants:
+      - {label: "Whole chunks", options: {compress: "off"}}
+      - {label: "Matching sentences only", options: {compress: "on"}}
+    options: {}
+    focus: [assemble]
+    inspector: compare
+    watch: >-
+      Compression keeps only the sentences of each chunk that match the question (the board shows characters before
+      and after). Input tokens fall by more than half; the answer and its citations stay the same.
+    explain: >-
+      Retrieved chunks carry text around the answer. Trimming them cuts cost and noise, at the risk of cutting
+      context a careful answer needed.
+
 free_run:
   question: How many weeks of paid parental leave do I get?
   personas: [employee]

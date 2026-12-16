@@ -18,8 +18,9 @@ import anthropic
 from . import golden
 from .config import PRICES, SETTINGS, RunConfig, fallback_kwargs
 from .pipeline import ask, index_status
-from .stages import OllamaEmbedder, VectorRetriever
-from .store import connect
+from .retrieval import Retriever
+from .stages import OllamaEmbedder
+from .store import connect, corpus_docs
 
 
 def _summarize(rows: list[dict], metrics: list[str]) -> dict:
@@ -44,9 +45,9 @@ def retrieval_eval(cfg: RunConfig, gs: dict, docs: list[str] | None = None,
     """Retrieval metrics over the golden set's answerable questions that have evidence quotes."""
     progress = progress or (lambda _: None)
     conn = connect()
-    if not index_status(conn, cfg, docs)["ready"]:
+    if not index_status(conn, cfg, docs or corpus_docs(conn, cfg.corpus))["ready"]:
         raise RuntimeError(f"index {cfg.index_key} is not built")
-    retriever = VectorRetriever(conn, OllamaEmbedder(cfg.embed_model))
+    retriever = Retriever(conn, OllamaEmbedder(cfg.embed_model))
     qs = [g for g in gs["questions"] if g["answerable"] and g["evidence"]]
     if not qs:
         raise RuntimeError("this golden set has no answerable questions with evidence quotes, "

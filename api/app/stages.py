@@ -1,7 +1,10 @@
 """The stage engine. Each stage is a small class: config in, input in, output out,
-and one trace span. Stages: parse (Markdown; PDFs via the Docling parser service) -> chunk (fixed |
-heading-aware) -> embed (Ollama) -> index (pgvector) -> access (persona's claims) -> retrieve
-(dense top-k, under row-level security) -> assemble (document blocks) -> generate + cite (Claude).
+and one trace span. Stages: parse (Markdown; PDFs via the Docling parser service, or plain text)
+-> chunk (fixed | heading-aware | recursive | semantic, optional contextual line) -> embed (Ollama)
+-> index (pgvector + Postgres full-text) -> access (persona's claims) -> transform the question ->
+retrieve (dense, keyword, SPLADE or hybrid, under row-level security) -> rerank -> assemble
+(document blocks) -> generate + cite (Claude). The query-side stages live in retrieval.py; the
+pipeline as the UI sees it (every stage and its settings) is in schema.py.
 
 Each stage class declares the settings it reads, as OPTIONS. The lab UI builds every control in
 its options drawer from these declarations (GET /stages), and the API validates run configs
@@ -18,7 +21,7 @@ import httpx
 import numpy as np
 import yaml
 
-from .access import Persona, as_persona
+from .access import Persona
 from .config import PRICES, SETTINGS, RunConfig, fallback_kwargs
 from .tracing import set_output, stage_span
 
@@ -32,12 +35,12 @@ class Option:
     key: str
     label: str
     help: str
-    type: str = "choice"            # choice | int
+    type: str = "choice"            # choice | int | float
     choices: tuple = ()             # ((value, label), ...) for a fixed list
     choices_from: str | None = None  # a list the API fills in: "claude_models" | "embed_models"
-    min: int | None = None
-    max: int | None = None
-    step: int | None = None
+    min: float | None = None
+    max: float | None = None
+    step: float | None = None
     rebuilds_index: bool = False    # changing it needs a new index (chunk + embed again)
     phase: str | None = None        # a later phase adds more values
 
@@ -50,6 +53,11 @@ class Option:
         return d
 
     def check(self, value, dynamic: dict) -> str | None:
+        if self.type == "float":
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or (
+                    self.min is not None and value < self.min) or (self.max is not None and value > self.max):
+                return f"{self.label} must be a number from {self.min} to {self.max}"
+            return None
         if self.type == "int":
             if not isinstance(value, int) or (self.min is not None and value < self.min) or (
                     self.max is not None and value > self.max):
@@ -72,6 +80,7 @@ class Document:
     title: str
     url: str
     content: str
+    flat_headings: bool = False  # PDFs: a layout parser's heading levels are guesses, so use one level
 
 
 _FRONT_MATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.S)
@@ -80,9 +89,20 @@ _HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
 
 
 class MarkdownParser:
-    """Strips Hugo front matter and shortcodes; keeps Markdown headings."""
+    """Strips Hugo front matter and shortcodes; keeps Markdown headings. PDFs are parsed by the
+    parser service (Docling, or the plain text layer) when they are loaded; each parse is kept."""
     STAGE = "parse"
-    OPTIONS = ()  # PDFs go through Docling; parser choices are a Phase 2 card
+    OPTIONS = (
+        Option("parser", "PDF parser", "How PDFs become text: Docling keeps headings and tables; plain is the "
+               "text layer only, as a basic loader reads it", choices=(("docling", "Docling (layout + tables)"),
+                                                                    ("plain", "Plain text layer")),
+               rebuilds_index=True),
+        Option("ocr", "OCR", "Read text from page images, for scanned PDFs with no text layer (Docling + RapidOCR)",
+               choices=(("off", "Off"), ("on", "On")), rebuilds_index=True),
+        Option("clean", "Cleaning", "Strip lines repeated on every page (headers, footers) and drop "
+               "near-duplicate chunks", choices=(("off", "Off"), ("on", "Strip boilerplate + dedupe")),
+               rebuilds_index=True),
+    )
 
     def parse(self, path: Path) -> Document:
         slug = path.stem
@@ -119,18 +139,22 @@ class Chunk:
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$", re.M)
 
 
-CHUNKERS = (("heading", "Heading-aware"), ("fixed", "Fixed size"))
+CHUNKERS = (("heading", "Heading-aware"), ("fixed", "Fixed size"), ("recursive", "Recursive (paragraph, sentence)"),
+            ("semantic", "Semantic (embedding breakpoints)"))
 
 
 class Chunker:
     STAGE = "chunk"
     OPTIONS = (
-        Option("chunker", "Chunker", "How documents are cut: at headings, or every N characters",
-               choices=CHUNKERS, rebuilds_index=True, phase="Phase 2 adds semantic and parent-child"),
+        Option("chunker", "Chunker", "How documents are cut: at headings, every N characters, at paragraph and "
+               "sentence breaks, or where the meaning shifts", choices=CHUNKERS, rebuilds_index=True),
         Option("chunk_chars", "Chunk size (chars)", "Largest chunk, in characters (about 4 per token)",
                type="int", min=100, max=8000, step=100, rebuilds_index=True),
         Option("chunk_overlap", "Overlap (chars)", "Characters repeated between neighbouring pieces",
                type="int", min=0, max=2000, step=50, rebuilds_index=True),
+        Option("contextual", "Contextual chunks", "Claude writes one line placing each chunk in its document; "
+               "the line is embedded and keyword-indexed with the chunk (costs one small call per chunk, once)",
+               choices=(("off", "Off"), ("on", "On (Claude Haiku)")), rebuilds_index=True),
     )
 
 
@@ -141,7 +165,8 @@ class FixedChunker(Chunker):
     def __init__(self, size: int, overlap: int):
         self.size, self.overlap = size, overlap
 
-    def _heading_at(self, headings, pos):
+    @staticmethod
+    def _heading_at(_self, headings, pos):
         path: dict[int, str] = {}
         for start, level, title in headings:
             if start > pos:
@@ -152,7 +177,7 @@ class FixedChunker(Chunker):
 
     def chunk(self, doc: Document) -> list[Chunk]:
         text = doc.content
-        headings = [(m.start(), len(m.group(1)), m.group(2)) for m in _HEADING.finditer(text)]
+        headings = _headings_outside_fences(text, doc.flat_headings)
         chunks, start, n = [], 0, len(text)
         while start < n:
             end = min(start + self.size, n)
@@ -161,19 +186,27 @@ class FixedChunker(Chunker):
                 end = cut if cut > 0 else end
             body = text[start:end].strip()
             if body:
-                chunks.append(Chunk(len(chunks), body, self._heading_at(headings, start), start, end))
+                chunks.append(Chunk(len(chunks), body, self._heading_at(None, headings, start), start, end))
             if end >= n:
                 break
             start = max(end - self.overlap, start + 1)
         return chunks
 
 
-def _headings_outside_fences(text: str) -> list[tuple[int, int, str]]:
-    """(offset, level, title) for each Markdown heading, skipping ``` code fences."""
+def _headings_outside_fences(text: str, flat: bool = False) -> list[tuple[int, int, str]]:
+    """(offset, level, title) for each Markdown heading, skipping ``` code fences. With flat (PDFs),
+    every heading is one level and a "heading" over 120 characters (a sentence the layout parser
+    mislabelled) is ignored."""
     fences = [(m.start(), m.end()) for m in re.finditer(r"^```.*?^```[^\n]*$", text, re.S | re.M)]
-    return [(m.start(), len(m.group(1)), m.group(2).strip("* "))
-            for m in _HEADING.finditer(text)
-            if not any(a <= m.start() < b for a, b in fences)]
+    out = []
+    for m in _HEADING.finditer(text):
+        if any(a <= m.start() < b for a, b in fences):
+            continue
+        title = m.group(2).strip("* ")
+        if flat and len(title) > 120:
+            continue
+        out.append((m.start(), 2 if flat else len(m.group(1)), title))
+    return out
 
 
 class HeadingAwareChunker(Chunker):
@@ -188,8 +221,8 @@ class HeadingAwareChunker(Chunker):
     def __init__(self, size: int, overlap: int):
         self.size, self.overlap = size, overlap
 
-    def _sections(self, text: str):
-        heads = _headings_outside_fences(text)
+    def _sections(self, text: str, flat: bool = False):
+        heads = _headings_outside_fences(text, flat)
         sections, path = [], {}
         if not heads or heads[0][0] > 0:
             sections.append([0, heads[0][0] if heads else len(text), ()])  # preamble
@@ -213,7 +246,7 @@ class HeadingAwareChunker(Chunker):
 
     def chunk(self, doc: Document) -> list[Chunk]:
         text, groups = doc.content, []
-        for start, end, path in self._sections(text):
+        for start, end, path in self._sections(text, doc.flat_headings):
             g = groups[-1] if groups else None
             is_child = g is not None and g[2] and len(path) > len(g[2]) and path[:len(g[2])] == g[2]
             if is_child and end - g[0] <= self.size:
@@ -229,16 +262,123 @@ class HeadingAwareChunker(Chunker):
         return chunks
 
 
-def make_chunker(cfg: RunConfig):
-    chunkers = {"fixed": FixedChunker, "heading": HeadingAwareChunker}
+_SENT = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(\[])|\n+")
+
+
+def _spans(text: str, start: int, end: int, pattern: re.Pattern) -> list[tuple[int, int]]:
+    """Split text[start:end] at the pattern's matches, keeping the separators with the piece before."""
+    out, a = [], start
+    for m in pattern.finditer(text, start, end):
+        if m.end() > a:
+            out.append((a, m.end()))
+            a = m.end()
+    if a < end:
+        out.append((a, end))
+    return [(x, y) for x, y in out if text[x:y].strip()]
+
+
+class RecursiveChunker(Chunker):
+    """The common default in RAG libraries: split at the biggest break that keeps pieces under the
+    size (blank lines, then lines, then sentences, then words), then pack neighbouring pieces into
+    chunks up to the size, repeating up to `overlap` characters of the previous chunk."""
+    SEPARATORS = (re.compile(r"\n\s*\n"), re.compile(r"\n"), _SENT, re.compile(r" "))
+
+    def __init__(self, size: int, overlap: int):
+        self.size, self.overlap = size, overlap
+
+    def _split(self, text, a, b, level=0):
+        if b - a <= self.size or level >= len(self.SEPARATORS):
+            return [(a, b)]
+        out = []
+        for x, y in _spans(text, a, b, self.SEPARATORS[level]):
+            out += self._split(text, x, y, level + 1) if y - x > self.size else [(x, y)]
+        return out
+
+    def chunk(self, doc: Document) -> list[Chunk]:
+        text = doc.content
+        heads = _headings_outside_fences(text, doc.flat_headings)
+        pieces = self._split(text, 0, len(text))
+        chunks, i = [], 0
+        while i < len(pieces):
+            a, b, j = pieces[i][0], pieces[i][1], i + 1
+            while j < len(pieces) and pieces[j][1] - a <= self.size:
+                b, j = pieces[j][1], j + 1
+            body = text[a:b].strip()
+            if body:
+                chunks.append(Chunk(len(chunks), body, FixedChunker._heading_at(None, heads, a), a, b))
+            if j >= len(pieces):
+                break
+            k = j  # back up over trailing pieces that fit in the overlap
+            while k - 1 > i and b - pieces[k - 1][0] <= self.overlap:
+                k -= 1
+            i = k
+        return chunks
+
+
+class SemanticChunker(Chunker):
+    """Cuts where the meaning shifts: each sentence is embedded, and a chunk ends where the distance
+    between neighbouring sentences is in the top 10% for the document (or the chunk reaches the size).
+    Never crosses a heading. Costs one embedding per sentence at build time."""
+    BREAK_PERCENTILE = 90
+
+    def __init__(self, size: int, overlap: int, embedder=None):
+        self.size, self.overlap, self.embedder = size, overlap, embedder
+
+    def chunk(self, doc: Document) -> list[Chunk]:
+        text = doc.content
+        sections = HeadingAwareChunker(self.size, 0)._sections(text, doc.flat_headings)
+        sents, paths = [], []
+        for a, b, path in sections:
+            for x, y in _spans(text, a, b, _SENT):
+                sents.append((x, y))
+                paths.append(path)
+        if not sents:
+            return []
+        vecs = []
+        for j in range(0, len(sents), 64):
+            vecs += self.embedder.embed([text[x:y][:2000] for x, y in sents[j:j + 64]])
+        v = np.array(vecs)
+        v /= np.linalg.norm(v, axis=1, keepdims=True) + 1e-9
+        dist = 1 - (v[:-1] * v[1:]).sum(axis=1)
+        cut = np.percentile(dist, self.BREAK_PERCENTILE) if len(dist) else 1
+        chunks, a = [], sents[0][0]
+        for i in range(len(sents)):
+            last = i == len(sents) - 1
+            end = sents[i][1]
+            brk = last or paths[i + 1] != paths[i] or dist[i] >= cut or sents[i + 1][1] - a > self.size
+            if brk:
+                body = text[a:end].strip()
+                if body:
+                    chunks.append(Chunk(len(chunks), body, " › ".join(paths[i]), a, end))
+                if not last:
+                    a = sents[i + 1][0]
+        return chunks
+
+
+def make_chunker(cfg: RunConfig, embedder=None):
+    chunkers = {"fixed": FixedChunker, "heading": HeadingAwareChunker, "recursive": RecursiveChunker,
+                "semantic": SemanticChunker}
     if cfg.chunker not in chunkers:
         raise ValueError(f"unknown chunker {cfg.chunker!r}; choose from {sorted(chunkers)}")
+    if cfg.chunker == "semantic":
+        return SemanticChunker(cfg.chunk_chars, cfg.chunk_overlap, embedder or OllamaEmbedder(cfg.embed_model))
     return chunkers[cfg.chunker](cfg.chunk_chars, cfg.chunk_overlap)
 
 
 # ---------------------------------------------------------------- embed
 
-QWEN_QUERY_INSTRUCT = "Instruct: Given a question about company policy, retrieve handbook passages that answer it\nQuery: "
+# Qwen3-Embedding is trained with a task instruction on the query. The wording matters: on the policy
+# golden set the Phase 0 wording scores recall@5 0.89, a generic "retrieve passages" one 0.56. So each
+# corpus gets an instruction naming its domain.
+QWEN_QUERY_INSTRUCT = {
+    "policy": "Given a question about company policy, retrieve handbook passages that answer it",
+    "ops": "Given a question about Kubernetes or a production incident, retrieve documentation and runbook "
+           "passages that answer it",
+    "filings": "Given a question about a company's financial results, retrieve annual report (10-K) passages "
+               "that answer it",
+    "all": "Given a question about company policy, operations or financial results, retrieve passages that "
+           "answer it",
+}
 
 
 class OllamaEmbedder:
@@ -257,10 +397,15 @@ class OllamaEmbedder:
         r.raise_for_status()
         return r.json()["embeddings"]
 
-    def embed_query(self, question: str) -> list[float]:
-        # Qwen3-Embedding expects an instruction on the query side only.
-        prefix = QWEN_QUERY_INSTRUCT if "qwen3-embedding" in self.model else ""
+    def embed_query(self, question: str, corpus: str = "policy") -> list[float]:
+        # Qwen3-Embedding expects an instruction on the query side only; nomic-embed a task prefix.
+        ins = QWEN_QUERY_INSTRUCT.get(corpus, QWEN_QUERY_INSTRUCT["all"])
+        prefix = f"Instruct: {ins}\nQuery: " if "qwen3-embedding" in self.model else (
+            "search_query: " if "nomic-embed" in self.model else "")
         return self.embed([prefix + question])[0]
+
+    def doc_prefix(self) -> str:
+        return "search_document: " if "nomic-embed" in self.model else ""
 
 
 # ---------------------------------------------------------------- access
@@ -288,7 +433,7 @@ class AccessFilter:
             return p
 
 
-# ---------------------------------------------------------------- retrieve
+# ---------------------------------------------------------------- retrieve (the classes are in retrieval.py)
 
 
 @dataclass
@@ -301,92 +446,16 @@ class Hit:
     text: str
     score: float
     rank: int
-
-
-class VectorRetriever:
-    """Dense top-k by cosine similarity, within one index (and optionally some documents),
-    over only the chunks the persona may read: the query runs under row-level security."""
-    STAGE = "retrieve"
-    OPTIONS = (
-        Option("retriever", "Retriever", "How chunks are found",
-               choices=(("vector", "Dense vector (cosine)"),), phase="Phase 2 adds BM25, hybrid and reranking"),
-        Option("top_k", "Top-k chunks", "How many chunks go to Claude", type="int", min=1, max=50, step=1),
-    )
-
-    def __init__(self, conn, embedder: OllamaEmbedder, persona: Persona | None = None, on_event=None):
-        from .access import get_persona
-        self.conn, self.embedder = conn, embedder
-        self.persona = persona or get_persona(None)
-        self.on_event = on_event or (lambda *a, **k: None)
-        self.timings: dict = {}
-        self.qvec = None
-
-    def retrieve(self, question: str, cfg: RunConfig, docs: list[str] | None = None) -> list[Hit]:
-        import time
-        t = time.perf_counter()
-        self.on_event("embed_query", "start")
-        with stage_span("embed_query", "EMBEDDING", question,
-                        **{"embedding.model_name": cfg.embed_model}) as span:
-            qvec = self.embedder.embed_query(question)
-            span.set_attribute("embedding.embeddings.0.embedding.text", question)
-            span.set_attribute("lab.vector_preview", str([round(x, 4) for x in qvec[:8]]))
-        self.timings["embed_query_ms"] = round((time.perf_counter() - t) * 1000)
-        self.on_event("embed_query", "end", ms=self.timings["embed_query_ms"], detail=f"{len(qvec)} dims")
-        self.qvec = np.array(qvec)
-        t = time.perf_counter()
-        self.on_event("retrieve", "start")
-        with stage_span("retrieve", "RETRIEVER", question, **{"lab.retriever": cfg.retriever,
-                                                             "lab.top_k": cfg.top_k,
-                                                             "lab.index": cfg.index_key,
-                                                             "lab.persona": self.persona.id}) as span, \
-                as_persona(self.conn, self.persona):
-            doc_filter = "AND d.slug = ANY(%s)" if docs else ""
-            params = [self.qvec, cfg.index_key] + ([docs] if docs else []) + [self.qvec, cfg.top_k]
-            rows = self.conn.execute(
-                f"""SELECT c.id, d.slug, d.title, d.url, c.heading, c.text,
-                           1 - (c.embedding <=> %s) AS score
-                    FROM chunks c JOIN documents d ON d.id = c.doc_id
-                    WHERE c.index_key = %s {doc_filter}
-                    ORDER BY c.embedding <=> %s LIMIT %s""",
-                params,
-            ).fetchall()
-            hits = [Hit(r[0], r[1], r[2], r[3], r[4] or "", r[5], float(r[6]), i + 1)
-                    for i, r in enumerate(rows)]
-            for i, h in enumerate(hits):
-                p = f"retrieval.documents.{i}.document"
-                span.set_attribute(f"{p}.id", str(h.chunk_id))
-                span.set_attribute(f"{p}.score", h.score)
-                span.set_attribute(f"{p}.content", h.text)
-                span.set_attribute(f"{p}.metadata", json.dumps({"doc": h.doc_slug, "heading": h.heading}))
-            set_output(span, [{"rank": h.rank, "chunk_id": h.chunk_id, "doc": h.doc_slug,
-                               "heading": h.heading, "score": round(h.score, 4)} for h in hits])
-        self.timings["search_ms"] = round((time.perf_counter() - t) * 1000)
-        self.on_event("retrieve", "end", ms=self.timings["search_ms"],
-                      detail=f"{len(hits)} chunks" + (f", top {hits[0].score:.2f}" if hits else ""))
-        return hits
-
-    def full_rank(self, chunk_ids: list[int], cfg: RunConfig, docs: list[str] | None = None) -> dict:
-        """Rank (1 = best) of given chunks among all chunks in scope, for the last question.
-        Shows where a chunk that missed the top-k actually landed."""
-        if not chunk_ids or self.qvec is None:
-            return {}
-        doc_filter = "AND d.slug = ANY(%s)" if docs else ""
-        out = {}
-        with as_persona(self.conn, self.persona):  # rank among the chunks this persona can see
-            for cid in chunk_ids:
-                params = [cfg.index_key] + ([docs] if docs else []) + [self.qvec, self.qvec, cid]
-                r = self.conn.execute(
-                    f"""SELECT count(*) + 1, (SELECT count(*) FROM chunks WHERE id = %s)
-                        FROM chunks c JOIN documents d ON d.id = c.doc_id
-                        WHERE c.index_key = %s {doc_filter}
-                          AND (c.embedding <=> %s) < (SELECT embedding <=> %s FROM chunks WHERE id = %s)""",
-                    [cid, *params]).fetchone()
-                if r[1]:  # a gold chunk this persona can't read has no rank for them
-                    out[cid] = r[0]
-        return out
+    page: int | None = None
+    kind: str = "chunk"             # chunk | summary | document | distractor
+    found_by: tuple = ()            # which lists returned it (vector, keyword, splade, ...)
+    context: str | None = None      # the contextual line, when the index has them
 
 
 # ---------------------------------------------------------------- assemble + generate + cite
+
+NO_RAG_PROMPT = """Answer the question from your own knowledge. No documents are provided.
+If you are not sure, say so plainly. Be concise: a few sentences, leading with the direct answer."""
 
 SYSTEM_PROMPT = """You answer questions using only the excerpts provided as documents.
 
@@ -397,21 +466,27 @@ Rules:
 
 
 class DocumentBlockAssembler:
-    """Each retrieved chunk becomes a plain-text document block with citations on."""
+    """Each passage becomes a plain-text document block with citations on, in the order the
+    retrieve stage left them (see context_order). Context expansion, compression and distractors are
+    applied before this, in retrieval.py, so the blocks here are exactly what Claude reads."""
     STAGE = "assemble"
-    OPTIONS = ()  # prompt templates and context budget are Phase 3 cards
+    OPTIONS = ()  # its settings are declared by retrieval.ContextBuilder; prompt templates are Phase 3
 
     def assemble(self, question: str, hits: list[Hit]) -> list[dict]:
         with stage_span("assemble", "CHAIN", question, **{"lab.chunks": len(hits)}) as span:
-            blocks = [{
-                "type": "document",
-                "source": {"type": "text", "media_type": "text/plain", "data": h.text},
-                "title": f"{h.doc_title} › {h.heading}" if h.heading else h.doc_title,
-                "context": f"Source: {h.url or 'uploaded document ' + h.doc_slug} (chunk {h.chunk_id})",
-                "citations": {"enabled": True},
-            } for h in hits]
+            blocks = []
+            for h in hits:
+                where = h.url or "document " + h.doc_slug
+                ref = f"page {h.page}, " if h.page else ""
+                blocks.append({
+                    "type": "document",
+                    "source": {"type": "text", "media_type": "text/plain", "data": h.text},
+                    "title": f"{h.doc_title} › {h.heading}" if h.heading else h.doc_title,
+                    "context": f"Source: {where} ({ref}{h.kind} {h.chunk_id})",
+                    "citations": {"enabled": True},
+                })
             content = blocks + [{"type": "text", "text": question}]
-            set_output(span, {"system": SYSTEM_PROMPT,
+            set_output(span, {"system": SYSTEM_PROMPT if blocks else NO_RAG_PROMPT,
                               "documents": [{"title": b["title"], "chars": len(b["source"]["data"])} for b in blocks],
                               "question": question})
             return content
@@ -449,7 +524,7 @@ class ClaudeGenerator:
             resp = self.client.beta.messages.create(
                 model=cfg.model,
                 max_tokens=16000,
-                system=SYSTEM_PROMPT,
+                system=SYSTEM_PROMPT if hits else NO_RAG_PROMPT,
                 messages=[{"role": "user", "content": content}],
                 output_config={"effort": cfg.effort},
                 # Server-side refusal fallback, where the model has one: if it declines, the API reroutes.
@@ -474,6 +549,7 @@ class ClaudeGenerator:
                         index_of[doc_i] = len(cites) + 1
                         cites.append({"n": index_of[doc_i], "chunk_id": h.chunk_id, "doc": h.doc_slug,
                                       "title": h.doc_title, "heading": h.heading, "url": h.url,
+                                      "page": h.page, "kind": h.kind,
                                       "retrieval_rank": h.rank, "cited_text": c.cited_text.strip()})
                     marks.append(index_of[doc_i])
                 if marks:
@@ -491,45 +567,3 @@ class ClaudeGenerator:
             span.set_attribute("lab.citations", len(cites))
             set_output(span, text)
             return Answer(text, cites, usage, resp.model, resp.stop_reason)
-
-
-# ---------------------------------------------------------------- the pipeline, as the UI sees it
-
-PIPELINE = (
-    # (stage, class, title, runs in, what it does)
-    ("parse", MarkdownParser, "Parse", "ingest", "Markdown as is; PDFs through Docling"),
-    ("chunk", Chunker, "Chunk", "ingest", "Cut each document into pieces"),
-    ("embed", OllamaEmbedder, "Embed", "ingest", "One vector per chunk (Ollama, local)"),
-    ("index", None, "Index", "ingest", "Postgres + pgvector, exact cosine search; each chunk keeps its access labels"),
-    ("access", AccessFilter, "Access", "query", "The persona's tenant and groups; no identity is refused here"),
-    ("embed_query", OllamaEmbedder, "Embed question", "query", "The question as a vector, same model as the index"),
-    ("retrieve", VectorRetriever, "Retrieve", "query", "Top-k nearest chunks, only among those the persona may read"),
-    ("assemble", DocumentBlockAssembler, "Assemble", "query", "Chunks become document blocks with citations on"),
-    ("generate", ClaudeGenerator, "Generate + cite", "query", "Claude answers from the blocks and cites them"),
-)
-
-
-def stage_options() -> list[Option]:
-    seen, out = set(), []
-    for _, cls, *_ in PIPELINE:
-        for o in getattr(cls, "OPTIONS", ()) if cls else ():
-            if o.key not in seen:
-                seen.add(o.key)
-                out.append(o)
-    return out
-
-
-def stage_schemas(dynamic: dict) -> list[dict]:
-    """Every stage with the settings it declares, for the options drawer."""
-    out, seen = [], set()
-    for stage, cls, title, runs_in, about in PIPELINE:
-        opts = [o for o in (getattr(cls, "OPTIONS", ()) if cls else ()) if o.key not in seen]
-        seen.update(o.key for o in opts)
-        out.append({"stage": stage, "title": title, "runs_in": runs_in, "about": about,
-                    "class": cls.__name__ if cls else None, "options": [o.schema(dynamic) for o in opts]})
-    return out
-
-
-def check_config(cfg: RunConfig, dynamic: dict) -> list[str]:
-    """Problems with a config, judged by the settings each stage declares."""
-    return [e for o in stage_options() if (e := o.check(getattr(cfg, o.key), dynamic))]

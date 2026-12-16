@@ -321,3 +321,23 @@ details > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .access-row.hidden .row { opacity: 0.6; }
 .why-hidden { color: var(--bad); padding: 2px 0 0 26px; }
 .hidden-doc { gap: 10px; padding: 3px 0; border-bottom: 1px solid var(--border); }
+
+/* ---- Phase 2: retrieval board, chunks, card panels ---- */
+.run-label { font-size: 12px; font-weight: 600; color: var(--a); text-transform: none; }
+.board { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; }
+.board-col { min-width: 250px; max-width: 300px; flex: 1 0 250px; display: flex; flex-direction: column; gap: 3px; }
+.board-head { font-size: 12px; font-weight: 600; border-bottom: 3px solid var(--border); padding: 2px 0 4px; margin-bottom: 2px; }
+.board-item { display: flex; gap: 6px; align-items: center; font-size: 11.5px; padding: 3px 6px; border-radius: 6px; background: var(--panel-2); min-width: 0; }
+.board-item.final { background: var(--a-soft); outline: 1px solid var(--a); }
+.board-item .pill { font-size: 10px; padding: 0 5px; }
+.up { color: var(--good); }
+.down { color: var(--bad); }
+.chunk-block { border-radius: 8px; padding: 6px 9px; border: 1px solid transparent; }
+.chunk-block.used { border: 2px solid var(--a); }
+.chunk-block .text { white-space: pre-wrap; margin-top: 3px; }
+.chunked { max-height: 440px; overflow-y: auto; }
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.three-col { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.parse-page { white-space: pre-wrap; font-size: 11px; line-height: 1.4; height: 360px; overflow: auto; background: var(--panel-2); border-radius: 8px; padding: 8px; margin: 0; }
+.qtable.heat td { text-align: center; }
+textarea { font: inherit; font-size: 13px; border: 1px solid var(--border); border-radius: 8px; padding: 8px; background: var(--panel); color: var(--text); }

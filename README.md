@@ -11,6 +11,12 @@ stage declares, and a pipeline strip that lights up live) and **personas with ac
 same question gives each persona a different, correct answer, because retrieval runs under Postgres
 row-level security.
 
+Phase 2 adds every **stage 1–3 card** of the catalog (32 of the 75 concepts: foundations, ingestion and
+chunking, advanced retrieval), two more corpora (**Ops copilot**: Kubernetes docs and Acme runbooks;
+**Filings analyst**: three Ubiquiti 10-K PDFs), Docling parsing with OCR, hybrid search (keyword, SPLADE,
+RRF), rerankers (cross-encoder, Claude, ColBERT) and four new inspector tabs: retrieval board, chunks,
+embedding map and compare.
+
 ```
 parse → chunk (heading-aware, ≤1800 chars / 200 overlap) → embed (Qwen3-Embedding 0.6B, Ollama)
       → index (Postgres + pgvector, exact cosine search; each chunk keeps its access labels)
@@ -31,7 +37,12 @@ curl -X POST localhost:8000/ingest                # 26 handbook pages + 3 Acme d
 scripts/ask.sh "How many weeks of paid parental leave does GitLab provide?"
 docker compose exec api python -m app.eval_retrieval   # golden-set retrieval metrics, no LLM calls
 docker compose exec api python -m app.check_chunks     # are chunk heading labels true? (--chunker fixed to compare)
+scripts/warm.sh       # Phase 2: build every index, sparse vector and summary the cards use, and load the models
 ```
+
+The first `scripts/warm.sh` takes a while: SPLADE vectors for the ops corpus about 8 minutes, the
+contextual index about 6 minutes and $0.43 of Claude Haiku calls, the models download about 1.5 GB once.
+After that it checks everything in about a minute, and every card runs in seconds.
 
 | Service | URL (this Mac only) |
 |---|---|
@@ -39,6 +50,10 @@ docker compose exec api python -m app.check_chunks     # are chunk heading label
 | Lab API (FastAPI, docs at `/docs`) | http://localhost:8000 |
 | Arize Phoenix traces (project `rag-demo-lab`) | http://localhost:6006 |
 | Postgres + pgvector (`rag`/`rag`) | localhost:5433 |
+
+The `parser` (Docling + RapidOCR, port 8001) and `models` (fastembed on ONNX: bge-reranker-v2-m3,
+SPLADE++, ColBERTv2, port 8002) services are reached only by the API. `models` keeps one model in
+memory at a time, because the Colima VM has 6 GB.
 
 All ports are published on 127.0.0.1 only. Phoenix runs with auth off, which is Phoenix's own
 default for loopback; turn `PHOENIX_ENABLE_AUTH` back on before exposing it anywhere else.
@@ -72,7 +87,58 @@ Five tabs at http://localhost:3100. The **Control room** is the default.
   - **Audit log:** who asked, as which persona, chunks used and filtered.
   - **Trace:** per-stage times and the Phoenix link.
 
-  The other inspector tabs in the plan arrive in Phases 2–3.
+  Phase 2 adds four more (below). The prompt X-ray arrives in Phase 3.
+
+### Stage 1–3 cards (Phase 2)
+
+Each card is defined in `data/concepts/cards.yml`: its question, the columns to run side by side (each a
+label plus option overrides, and optionally its own question, persona or chat history), what to watch,
+and the inspector tab to open. Card kinds:
+
+- **Ask cards** run 2–4 configs side by side, for example dense vs keyword vs hybrid, or no reranker vs
+  cross-encoder vs Claude.
+- **Eval cards** (distance, dimensions, vector store, chunk size) score the golden set under each setting.
+  They're free and take about 5 seconds.
+- **Panels:** the embeddings playground (a cosine/L2/dot heatmap of sentences you type), the parse
+  comparison (a 10-K income statement as plain text vs Docling), OCR on a scanned page, and edit cards
+  that change one document in the index and restore it (RAG vs fine-tuning, incremental indexing).
+
+New inspector tabs:
+
+- **Retrieval board:** each retriever's list side by side, then the fused or reranked list, with every
+  rank move and the RRF arithmetic (`v13+k8`).
+- **Chunks:** a document's chunks under the run's chunker, with overlaps in purple and retrieved chunks
+  outlined.
+- **Embedding map:** every chunk of the corpus in 2D (UMAP), the question as a star, retrieved chunks
+  ringed and chunks the persona can't read faded.
+- **Compare:** the columns' answers, chunks and costs side by side.
+
+New retrieval settings in the options drawer: corpus; chunker (heading, fixed, recursive, semantic) and
+cleaning; contextual chunk lines; parent-child and summary (RAPTOR-style) representations; dimensions
+searched; distance; vector store (pgvector or in memory); retriever (dense, keyword, SPLADE, hybrid with
+RRF k); score threshold; MMR; query transforms (multi-query, HyDE, step-back, decomposition, condensing a
+follow-up, routing to a corpus); rerankers (bge cross-encoder, Claude Haiku, ColBERT); context order and
+compression.
+
+Gate: every stage 1–3 card runs from the catalog in under a minute. Measured on 15 Dec 2026 with warmed
+indexes: all 32 pass. The slowest are reranking (22 s, the cross-encoder scores 30 passages on CPU),
+ColBERT (17 s) and OCR (16 s cold, 6 s warm). The sweep cost $0.94 in Claude calls.
+
+The corpora:
+
+| Corpus | What | Source |
+|---|---|---|
+| Policy desk | 26 handbook pages + 7 Acme documents | GitLab Handbook (CC BY-SA 4.0); Acme invented |
+| Ops copilot | 45 Kubernetes docs pages + 5 Acme runbooks | kubernetes/website (CC BY 4.0, `data/ops/SOURCE.md`); runbooks invented |
+| Filings analyst | Ubiquiti 10-K for FY2024, FY2025, FY2026 (PDF) | SEC EDGAR (public domain); checked figures in `data/filings/facts.json` |
+
+Two lessons the cards show:
+
+- **The query instruction is per corpus.** Qwen3-Embedding expects an instruction before each query.
+  One generic instruction for all corpora dropped handbook recall@5 from 0.885 to 0.558.
+- **PDF headings are flattened.** Docling marks 10-K section titles as top-level headings, so one level-1
+  heading ("Management contracts…") prefixed every chunk after page 80 and buried the income statement.
+  PDF headings are now all one level.
 
 ### Personas and access control
 
@@ -185,11 +251,17 @@ bge-m3 beat the baseline.
 - `api/app/golden.py` — golden sets: built-in, upload (CSV/JSONL), Claude drafts, evidence checks
 - `api/app/jobs.py` — background jobs for index builds, uploads and evals (the UI polls them)
 - `api/app/eval_retrieval.py` — the retrieval eval from the command line
+- `api/app/retrieval.py` — Phase 2 retrieval: query transforms, routing, keyword/SPLADE/hybrid search with RRF, threshold, MMR, rerankers, context order and compression
+- `api/app/lab.py` — playground, embedding map, parse and OCR comparisons, document edits
+- `api/app/warm.py` — builds every index, sparse vector and summary the cards use (`scripts/warm.sh`)
+- `models/` — fastembed service: cross-encoder reranker, SPLADE, ColBERT
 - `parser/` — Docling PDF → Markdown service (CPU only, not published to the Mac)
 - `web/` — the lab UI (Next.js 16, Plotly), built and run in Docker
 - `data/handbook/` — 26 GitLab Handbook pages (CC BY-SA 4.0, see `LICENSE`), pinned to the commit in `COMMIT`; refetch with `scripts/fetch_handbook.sh`
 - `data/golden/policy_desk.jsonl` — 30 questions: expected answer, evidence as *(doc, verbatim quote)*, and tags
-- `data/acme/` — three planted, access-restricted Acme documents (invented data for the access demo)
+- `data/acme/` — seven planted Acme documents (invented): the three access-restricted ones, plus vacation, travel and expense policies for the contextual, metadata and edit cards
+- `data/ops/` — Ops copilot corpus: Kubernetes docs subset and Acme runbooks
+- `data/filings/` — Filings analyst corpus: three 10-K PDFs and checked figures
 - `data/access/` — `personas.yml` (the claims each persona carries) and `labels.yml` (who may read which document)
 - `data/concepts/` — the 75-concept catalog from the plan, and the live demo cards
 - `web/components/control/` — the control room: catalog, options drawer, run columns with the live strip, inspector
@@ -235,6 +307,11 @@ citations like UK maternity leave labelled "Bike to Work/Tax Saver Commuter Sche
 | paraphrase | 1.00 | 0.83 | 0.87 | 0.83 |
 | single-hop | 1.00 | 1.00 | 0.63 | 0.72 |
 | **all** | **0.92** | **0.92** | **0.79** | **0.81** |
+
+Since Phase 2 the policy corpus also holds the four new Acme policy documents, and the same eval gives
+recall@5 0.885 and MRR 0.804. Without them it is 0.923 and 0.813, as above. The difference is one
+question (pd-04, GitLab hotel expenses): the Acme travel policies now outrank its evidence. That is real
+interference between similar documents, and the metadata card shows the fix (filter by company).
 
 Heading-aware chunking fixed the mileage-rate miss (pd-15, now rank 1) and lost the vacation-cap
 question (pd-20, gold chunk at rank 10 behind per-country "Time Off" sections that look alike).

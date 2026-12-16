@@ -24,10 +24,13 @@ from . import tracing  # noqa: F401  (registers the Phoenix tracer provider at s
 from .config import DEFAULT_CONFIG, PRICES, SETTINGS, RunConfig
 from .evaluation import answer_eval, retrieval_eval
 from .pipeline import IndexNotReady, ask, ensure_index, index_status, setup
-from .stages import CHUNKERS, MarkdownParser, check_config, make_chunker, stage_schemas
+from .schema import check_config, stage_schemas
+from .stages import CHUNKERS, MarkdownParser, make_chunker
 from .store import connect, upsert_document
 
 app = FastAPI(title="RAG demo lab", version="0.3.0")
+from .lab import router as lab_router  # noqa: E402  (Phase 2 card endpoints)
+app.include_router(lab_router)
 app.add_middleware(CORSMiddleware, allow_origins=SETTINGS.cors_origins.split(","),
                    allow_methods=["*"], allow_headers=["*"])
 
@@ -39,14 +42,38 @@ def _startup():
 
 class ConfigIn(BaseModel):
     """Any RunConfig field; missing ones take the server default."""
+    corpus: str | None = None
+    parser: str | None = None
+    ocr: str | None = None
+    clean: str | None = None
     chunker: str | None = None
     chunk_chars: int | None = None
     chunk_overlap: int | None = None
+    contextual: str | None = None
     embed_model: str | None = None
+    embed_dims: int | None = None
+    distance: str | None = None
+    store: str | None = None
+    condense: str | None = None
+    query_transform: str | None = None
+    routing: str | None = None
+    metadata_filter: str | None = None
+    context_mode: str | None = None
+    access_mode: str | None = None
+    retriever: str | None = None
+    rrf_k: int | None = None
+    representation: str | None = None
     top_k: int | None = None
+    min_score: float | None = None
+    mmr: float | None = None
+    reranker: str | None = None
+    rerank_candidates: int | None = None
+    expand: str | None = None
+    compress: str | None = None
+    context_order: str | None = None
+    distractors: int | None = None
     model: str | None = None
     effort: str | None = None
-    retriever: str | None = None
     citations: str | None = None
 
     def to_config(self) -> RunConfig:
@@ -76,6 +103,7 @@ class AskRequest(BaseModel):
     golden_id: str | None = None
     golden_set_id: int | None = None  # default: the built-in handbook set
     persona: str | None = None  # who is asking (data/access/personas.yml); default: an employee
+    history: list[str] | None = None  # earlier questions in the conversation, for condensing follow-ups
     score: bool = True  # quality scorecard: one extra Claude call (the grader)
     judge_model: str | None = None
     # legacy flat fields, kept for scripts/ask.sh
@@ -152,7 +180,7 @@ def get_document(slug: str, chunker: str | None = None, chunk_chars: int | None 
     if not chunks:  # not indexed under this config yet: chunk it now, without embedding
         from .stages import Document
         chunks = [(None, c.ord, c.heading, c.char_start, c.char_end, len(c.text))
-                  for c in make_chunker(cfg).chunk(Document(d[1], d[2], d[3], d[6]))]
+                  for c in make_chunker(cfg).chunk(Document(d[1], d[2], d[3], d[6], flat_headings=d[5] == "pdf"))]
     return {"slug": d[1], "title": d[2], "url": d[3], "source": d[4], "kind": d[5], "content": d[6],
             "meta": d[7], "index_key": cfg.index_key,
             "chunks": [{"id": c[0], "ord": c[1], "heading": c[2], "start": c[3], "end": c[4], "chars": c[5]}
@@ -277,7 +305,7 @@ def ask_route(req: AskRequest):
     cfg, persona = _ask_args(req)
     return _claude_errors(lambda: ask(req.question, cfg, req.docs or None, req.golden_id,
                                       golden_set_id=req.golden_set_id, score=req.score,
-                                      judge_model=req.judge_model, persona=persona))
+                                      judge_model=req.judge_model, persona=persona, history=req.history))
 
 
 @app.post("/ask/stream")
@@ -294,7 +322,8 @@ def ask_stream(req: AskRequest):
         try:
             res = _claude_errors(lambda: ask(req.question, cfg, req.docs or None, req.golden_id,
                                              golden_set_id=req.golden_set_id, score=req.score,
-                                             judge_model=req.judge_model, persona=persona, on_event=emit))
+                                             judge_model=req.judge_model, persona=persona, on_event=emit,
+                                             history=req.history))
             events.put({"type": "result", "result": res})
         except HTTPException as e:
             events.put({"type": "error", "error": e.detail})

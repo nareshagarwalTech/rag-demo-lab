@@ -9,3 +9,4 @@ openinference-semantic-conventions>=0.1
 pyyaml>=6.0
 numpy>=1.26
 python-multipart
+umap-learn>=0.5

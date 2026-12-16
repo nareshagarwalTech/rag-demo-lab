@@ -7,6 +7,8 @@ export type StageState = { status: StageStatus; ms?: number; detail?: string };
 
 export type Run = {
   persona: Persona;
+  label?: string;     // the card's variant label, when columns differ by settings rather than persona
+  question?: string;
   stages: Record<string, StageState>;
   result: ControlResult | null;
   error: string | null;
@@ -52,6 +54,7 @@ export default function RunColumn({ run, stages, focus, explain, selected, onSel
   const p = run.persona;
   return (
     <div className={`card card-pad col run-col ${selected ? "selected" : ""}`} onClick={onSelect} style={{ gap: 10, minWidth: 0 }}>
+      {run.label && <div className="run-label">{run.label}</div>}
       <div className="row wrap" style={{ gap: 6 }}>
         <b>{p.name}</b>
         <span className="tiny muted">{p.tenant ?? "no tenant"}</span>
@@ -71,6 +74,7 @@ export default function RunColumn({ run, stages, focus, explain, selected, onSel
               {r.citations.map((c) => (
                 <div key={c.n} className="tiny cite-row" title={c.cited_text}>
                   <span className="cite">{c.n}</span> <b>{c.title}</b> <span className="muted">› {c.heading || "(top)"}</span>
+                  {(c as { page?: number | null }).page ? <span className="muted"> · p. {(c as { page?: number }).page}</span> : null}
                 </div>
               ))}
             </div>
@@ -78,8 +82,11 @@ export default function RunColumn({ run, stages, focus, explain, selected, onSel
           <div className="tiny faint row wrap" style={{ gap: 10 }}>
             {r.model && <span>{shortModel(r.model)}</span>}
             <span>{r.usage.input_tokens.toLocaleString()} in · {r.usage.output_tokens} out</span>
-            <span>{fmtUsd(r.usage.cost_usd)}</span>
+            <span title={r.usage.helper_cost_usd ? `includes ${fmtUsd(r.usage.helper_cost_usd)} of Haiku calls inside the pipeline` : ""}>{fmtUsd(r.usage.cost_usd)}</span>
             {r.timings.total_ms !== undefined && <span>{fmtMs(r.timings.total_ms)}</span>}
+            {r.index?.chunks !== undefined && <span title={r.index.key}>{r.index.chunks.toLocaleString()} chunks in index</span>}
+            {r.index?.stats?.boilerplate_lines_removed ? <span>{r.index.stats.boilerplate_lines_removed} boilerplate lines stripped</span> : null}
+            {r.index?.stats?.duplicate_chunks_dropped ? <span>{r.index.stats.duplicate_chunks_dropped} duplicate chunks dropped</span> : null}
             {!r.blocked && r.access.chunks_hidden !== undefined && (
               <span>{r.access.chunks_allowed} chunks readable · {r.access.chunks_hidden} hidden</span>
             )}

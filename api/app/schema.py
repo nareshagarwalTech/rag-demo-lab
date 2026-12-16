@@ -1,0 +1,52 @@
+"""The pipeline as the UI sees it: every stage, in order, with the settings its class declares.
+The options drawer is built from stage_schemas(); the API checks configs with check_config()."""
+from __future__ import annotations
+
+from .config import RunConfig
+from .retrieval import ContextBuilder, QueryTransformer, Reranker, Retriever
+from .stages import (AccessFilter, Chunker, ClaudeGenerator, DocumentBlockAssembler, MarkdownParser, OllamaEmbedder,
+                     Option)
+
+PIPELINE = (
+    # (stage, class, title, runs in, what it does)
+    ("parse", MarkdownParser, "Parse", "ingest", "Markdown as is; PDFs through Docling or the plain text layer"),
+    ("chunk", Chunker, "Chunk", "ingest", "Cut each document into pieces"),
+    ("embed", OllamaEmbedder, "Embed", "ingest", "One vector per chunk (Ollama, local)"),
+    ("index", None, "Index", "ingest", "Postgres: pgvector for vectors, full-text for keywords; each chunk keeps "
+                                      "its access labels"),
+    ("access", AccessFilter, "Access", "query", "The persona's tenant and groups; no identity is refused here"),
+    ("transform", QueryTransformer, "Transform question", "query", "Condense, rewrite, expand or route the question"),
+    ("embed_query", OllamaEmbedder, "Embed question", "query", "The question as a vector, same model as the index"),
+    ("retrieve", Retriever, "Retrieve", "query", "Candidates by vector, keyword or SPLADE, fused; only among chunks "
+                                                 "the persona may read"),
+    ("rerank", Reranker, "Rerank", "query", "Re-order candidates by reading question and passage together"),
+    ("assemble", ContextBuilder, "Assemble", "query", "Passages become document blocks with citations on"),
+    ("generate", ClaudeGenerator, "Generate + cite", "query", "Claude answers from the blocks and cites them"),
+)
+_ = DocumentBlockAssembler  # builds the blocks; its settings are ContextBuilder's
+
+
+def stage_options() -> list[Option]:
+    seen, out = set(), []
+    for _s, cls, *_rest in PIPELINE:
+        for o in getattr(cls, "OPTIONS", ()) if cls else ():
+            if o.key not in seen:
+                seen.add(o.key)
+                out.append(o)
+    return out
+
+
+def stage_schemas(dynamic: dict) -> list[dict]:
+    """Every stage with the settings it declares, for the options drawer."""
+    out, seen = [], set()
+    for stage, cls, title, runs_in, about in PIPELINE:
+        opts = [o for o in (getattr(cls, "OPTIONS", ()) if cls else ()) if o.key not in seen]
+        seen.update(o.key for o in opts)
+        out.append({"stage": stage, "title": title, "runs_in": runs_in, "about": about,
+                    "class": cls.__name__ if cls else None, "options": [o.schema(dynamic) for o in opts]})
+    return out
+
+
+def check_config(cfg: RunConfig, dynamic: dict) -> list[str]:
+    """Problems with a config, judged by the settings each stage declares."""
+    return [e for o in stage_options() if (e := o.check(getattr(cfg, o.key), dynamic))]

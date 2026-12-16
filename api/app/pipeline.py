@@ -6,9 +6,14 @@ ensure_index() builds only what is missing, so the first use of a config pays fo
 build and every later question reuses it."""
 from __future__ import annotations
 
+import bisect
+import hashlib
 import json
+import re
 import threading
 import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable
@@ -18,20 +23,27 @@ import numpy as np
 
 from . import access, golden, quality
 from .access import Persona
-from .config import DEFAULT_CONFIG, SETTINGS, RunConfig
+from .config import DEFAULT_CONFIG, PRICES, SETTINGS, RunConfig
+from .retrieval import ContextBuilder, Helper, QueryTransformer, Reranker, Retriever
 from .stages import (AccessFilter, Answer, ClaudeGenerator, Document, DocumentBlockAssembler, MarkdownParser,
-                     NoIdentity, OllamaEmbedder, VectorRetriever, make_chunker)
-from .store import connect, init_schema, upsert_document
+                     NoIdentity, OllamaEmbedder, make_chunker)
+from .store import connect, corpus_docs, init_schema, upsert_document
 from .tracing import current_trace_id, flush, set_output, stage_span
 
 _build_lock = threading.Lock()
 
 
-ACME_DIR = Path(SETTINGS.corpus_dir).parent / "acme"  # planted, access-labelled Acme documents
+DATA_DIR = Path(SETTINGS.corpus_dir).parent
+ACME_DIR = DATA_DIR / "acme"      # planted, access-labelled Acme documents
+OPS_DIR = DATA_DIR / "ops"        # Kubernetes docs (CC BY 4.0) + Acme runbooks
+FILINGS_DIR = DATA_DIR / "filings"  # Ubiquiti 10-K PDFs (public domain)
+K8S_URL = "https://kubernetes.io/docs/"
+LOADING: dict = {"filings": None}   # progress of the background PDF load, for GET /corpora
 
 
 def setup() -> None:
-    """Create tables, load the handbook and the Acme documents, and apply the access labels."""
+    """Create tables, load the Markdown corpora and apply the access labels. The filings PDFs are
+    parsed in a background thread (Docling takes a minute or two per report the first time)."""
     conn = connect()
     init_schema(conn)
     parser = MarkdownParser()
@@ -39,10 +51,166 @@ def setup() -> None:
         doc = parser.parse(f)
         upsert_document(conn, doc.slug, doc.title, doc.url, doc.content, "handbook", "md")
     for f in sorted(ACME_DIR.glob("*.md")):
-        doc = parser.parse_text(f.stem, f.read_text(encoding="utf-8"), "")
-        upsert_document(conn, doc.slug, doc.title, "", doc.content, "acme", "md")
+        raw = f.read_text(encoding="utf-8")
+        doc = parser.parse_text(f.stem, raw, "")
+        upsert_document(conn, doc.slug, doc.title, "", doc.content, "acme", "md", front_matter(raw))
+    load_ops(conn, parser)
     access.apply_labels(conn)
     golden.seed_builtin(conn)
+    threading.Thread(target=load_filings, daemon=True).start()
+
+
+def front_matter(raw: str) -> dict:
+    """Metadata fields from a Markdown file's front matter (region, status, effective, ...)."""
+    import yaml
+    m = re.match(r"^---\n(.*?)\n---\n", raw, re.S)
+    meta = yaml.safe_load(m.group(1)) if m else {}
+    return {k: str(v) for k, v in (meta or {}).items() if k != "title"}
+
+
+def load_ops(conn, parser: MarkdownParser) -> None:
+    for f in sorted(OPS_DIR.glob("*.md")):
+        if f.name == "SOURCE.md":
+            continue
+        doc = parser.parse_text(f.stem, f.read_text(encoding="utf-8"), "")
+        url = "" if f.stem.startswith("runbook__") else K8S_URL
+        meta = {"kind": "runbook" if f.stem.startswith("runbook__") else "kubernetes-docs"}
+        upsert_document(conn, doc.slug, doc.title, url, doc.content, "ops", "md", meta)
+
+
+def _pdf_meta(name: str) -> dict:
+    m = re.search(r"fy(\d{4})", name)
+    return {"company": "Ubiquiti Inc.", "ticker": "UI", "form": "10-K",
+            "fiscal_year": int(m.group(1)) if m else None, "filename": name}
+
+
+def parse_pdf(path: Path, parser: str = "docling", ocr: str = "off") -> dict:
+    """One PDF through the parser service: Markdown, page starts, tables found, seconds."""
+    r = httpx.post(f"{SETTINGS.parser_url}/parse", files={"file": (path.name, path.read_bytes(), "application/pdf")},
+                   data={"parser": parser, "ocr": str(ocr == "on").lower()}, timeout=1800)
+    if r.status_code != 200:
+        raise RuntimeError(f"parser returned {r.status_code}: {r.text[:300]}")
+    return r.json()
+
+
+def _clean_pages(md: str, starts: list[int]) -> tuple[str, list[int]]:
+    """MarkdownParser's clean-up, page by page, so the page starts stay right."""
+    pages = [md[a:b] for a, b in zip(starts, starts[1:] + [len(md)])] if starts else [md]
+    out, new_starts = "", []
+    for pg in pages:
+        pg = re.sub(r"<!--.*?-->", "", pg, flags=re.S)
+        new_starts.append(len(out))
+        out += pg.rstrip() + "\n\n"
+    return out.rstrip() + "\n", new_starts
+
+
+def doc_version(conn, doc_id: int, path: Path, parser: str, ocr: str) -> tuple[str, list[int]]:
+    """The text of a PDF under one parser setting, parsing it now if it never was."""
+    row = conn.execute("SELECT content, page_starts FROM doc_versions WHERE doc_id=%s AND parser=%s AND ocr=%s",
+                       (doc_id, parser, ocr)).fetchone()
+    if row:
+        return row[0], row[1] or []
+    res = parse_pdf(path, parser, ocr)
+    text, starts = _clean_pages(res["markdown"], res.get("page_starts") or [])
+    conn.execute("""INSERT INTO doc_versions (doc_id, parser, ocr, content, page_starts, meta) VALUES (%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT (doc_id, parser, ocr) DO UPDATE SET content = EXCLUDED.content,
+                      page_starts = EXCLUDED.page_starts, meta = EXCLUDED.meta""",
+                 (doc_id, parser, ocr, text, json.dumps(starts),
+                  json.dumps({k: res.get(k) for k in ("pages", "tables", "pictures", "seconds")})))
+    return text, starts
+
+
+def load_filings() -> None:
+    """Parse each 10-K with Docling once (kept in doc_versions) and add it as a document."""
+    conn = connect()
+    pdfs = sorted(FILINGS_DIR.glob("*.pdf"))
+    for _ in range(90):  # the parser container may still be starting
+        try:
+            httpx.get(f"{SETTINGS.parser_url}/docs", timeout=3)
+            break
+        except httpx.HTTPError:
+            LOADING["filings"] = {"waiting": "for the parser service"}
+            time.sleep(2)
+    for i, f in enumerate(pdfs):
+        LOADING["filings"] = {"done": i, "total": len(pdfs), "current": f.name}
+        try:
+            row = conn.execute("SELECT id FROM documents WHERE slug=%s", (f"filings__{f.stem}",)).fetchone()
+            if row and conn.execute("SELECT 1 FROM doc_versions WHERE doc_id=%s AND parser='docling' AND ocr='off'",
+                                    (row[0],)).fetchone():
+                continue
+            res = parse_pdf(f)
+            text, starts = _clean_pages(res["markdown"], res.get("page_starts") or [])
+            meta = {**_pdf_meta(f.name), **{k: res.get(k) for k in ("pages", "tables", "pictures", "seconds")}}
+            fy = meta["fiscal_year"]
+            doc_id = upsert_document(conn, f"filings__{f.stem}", f"Ubiquiti Inc. Form 10-K, fiscal {fy}", "",
+                                     text, "filings", "pdf", meta)
+            conn.execute("""INSERT INTO doc_versions (doc_id, parser, ocr, content, page_starts, meta)
+                            VALUES (%s,'docling','off',%s,%s,%s) ON CONFLICT (doc_id, parser, ocr) DO UPDATE
+                            SET content = EXCLUDED.content, page_starts = EXCLUDED.page_starts""",
+                         (doc_id, text, json.dumps(starts), json.dumps(meta)))
+        except Exception as e:  # the parser may still be starting; the next API start tries again
+            LOADING["filings"] = {"error": f"{f.name}: {e}"}
+            return
+    access.apply_labels(conn)
+    LOADING["filings"] = {"done": len(pdfs), "total": len(pdfs), "current": None}
+
+
+# ---------------------------------------------------------------- cleaning
+
+def strip_boilerplate(text: str) -> tuple[str, int]:
+    """Drop short lines that repeat 4+ times in a document (running headers, footers, page numbers)."""
+    lines = text.split("\n")
+    norm = [re.sub(r"\d+", "#", ln.strip().lower()) for ln in lines]
+    counts = Counter(n for n in norm if n and len(n) < 120 and not n.startswith("#" * 2 + " "))
+    rep = {n for n, c in counts.items() if c >= 4 and not n.startswith("|") and not n.startswith("```")}
+    kept = [ln for ln, n in zip(lines, norm) if n not in rep]
+    return "\n".join(kept), len(lines) - len(kept)
+
+
+def _fingerprint(text: str) -> str:
+    return hashlib.md5(re.sub(r"\W+", " ", text.lower()).strip().encode()).hexdigest()
+
+
+# ---------------------------------------------------------------- contextual chunks
+
+CONTEXT_PROMPT = ("Here is a chunk from the document above. Write one short sentence (under 40 words) that "
+                  "situates it within the whole document, to improve search retrieval of the chunk: name the "
+                  "document, the topic and any entity, year or version the chunk itself leaves implicit. "
+                  "Answer with the sentence only.")
+
+
+def contextualize(conn, doc_id: int, title: str, content: str, chunks, helper: Helper) -> list[str]:
+    """One line of context per chunk, written by Claude Haiku with the document prompt-cached."""
+    keys = [hashlib.md5(c.text.encode()).hexdigest() for c in chunks]
+    have = dict(conn.execute("SELECT text_md5, context FROM context_cache WHERE doc_id=%s AND text_md5 = ANY(%s)",
+                             (doc_id, keys)).fetchall())
+    doc_block = {"type": "text", "text": f"<document title=\"{title}\">\n{content[:150000]}\n</document>",
+                 "cache_control": {"type": "ephemeral"}}
+
+    def one(i):
+        if keys[i] in have:
+            return have[keys[i]]
+        r = helper.client.messages.create(
+            model=SETTINGS.helper_model, max_tokens=120, system=[doc_block],
+            messages=[{"role": "user", "content": f"<chunk>\n{chunks[i].text}\n</chunk>\n\n{CONTEXT_PROMPT}"}])
+        u = r.usage
+        pin, pout = PRICES.get(SETTINGS.helper_model, (0, 0))
+        cost = ((u.input_tokens + (u.cache_creation_input_tokens or 0) * 1.25 + (u.cache_read_input_tokens or 0) * 0.1)
+                * pin + u.output_tokens * pout) / 1e6
+        helper.calls.append({"purpose": "context", "cost_usd": round(cost, 6)})
+        return "".join(b.text for b in r.content if b.type == "text").strip()
+
+    out = [None] * len(chunks)
+    if any(k not in have for k in keys):  # the first call writes the cache; the rest read it
+        first = next(i for i, k in enumerate(keys) if k not in have)
+        out[first] = one(first)
+    with ThreadPoolExecutor(6) as ex:
+        for i, ctx in zip(range(len(chunks)), ex.map(lambda i: out[i] or one(i), range(len(chunks)))):
+            out[i] = ctx
+    with conn.cursor() as cur:
+        cur.executemany("INSERT INTO context_cache VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
+                        [(doc_id, k, c) for k, c in zip(keys, out) if k not in have])
+    return out
 
 
 @lru_cache(maxsize=1)
@@ -62,7 +230,9 @@ def phoenix_trace_url(trace_id: str | None) -> str | None:
 
 
 def index_status(conn, cfg: RunConfig, docs: list[str] | None = None) -> dict:
-    """How much of this config's index exists, for all documents or only `docs`."""
+    """How much of this config's index exists, for `docs` (default: the config's corpus)."""
+    if docs is None:
+        docs = corpus_docs(conn, cfg.corpus)
     scope, params = ("WHERE slug = ANY(%s)", [docs]) if docs else ("", [])
     n = conn.execute(f"SELECT count(*) FROM documents {scope}", params).fetchone()[0]
     done, chunks = conn.execute(
@@ -77,52 +247,90 @@ def ensure_index(cfg: RunConfig, progress: Callable[[dict], None] | None = None,
                  docs: list[str] | None = None) -> dict:
     """Chunk, embed and store every document (or every one of `docs`) this config's index lacks."""
     progress = progress or (lambda _: None)
-    make_chunker(cfg)  # fail fast on an unknown chunker
     with _build_lock:  # one build at a time: Ollama embeds serially anyway
         conn = connect()
+        if docs is None:
+            docs = corpus_docs(conn, cfg.corpus)
         conn.execute("""INSERT INTO indexes (key, config) VALUES (%s, %s)
                         ON CONFLICT (key) DO NOTHING""", (cfg.index_key, json.dumps(cfg.as_dict())))
         todo = conn.execute(
-            """SELECT d.id, d.slug, d.title, d.url, d.content, d.tenant, d.access_groups FROM documents d
+            """SELECT d.id, d.slug, d.title, d.url, d.content, d.tenant, d.access_groups, d.kind, d.meta
+               FROM documents d
                WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.doc_id = d.id AND c.index_key = %s)
                  AND (%s::jsonb IS NULL OR %s::jsonb ? d.slug)
                ORDER BY d.id""", (cfg.index_key, json.dumps(docs) if docs else None,
                                    json.dumps(docs) if docs else None)).fetchall()
         if not todo:
             return {**index_status(conn, cfg, docs), "built_now": 0, "seconds": 0}
-        embedder, chunker = OllamaEmbedder(cfg.embed_model), make_chunker(cfg)
-        t0, total = time.perf_counter(), 0
+        embedder = OllamaEmbedder(cfg.embed_model)
+        chunker = make_chunker(cfg, embedder)
+        helper = Helper() if cfg.contextual == "on" else None
+        t0, total, stripped, dupes = time.perf_counter(), 0, 0, 0
+        seen = {r[0] for r in conn.execute("SELECT md5(lower(text)) FROM chunks WHERE index_key=%s",
+                                           (cfg.index_key,)).fetchall()} if cfg.clean == "on" else set()
         with stage_span("ingest", "CHAIN", cfg.index_key, **{"lab.config": cfg.as_dict(),
                                                             "lab.documents": len(todo)}) as root:
-            for i, (doc_id, slug, title, url, content, tenant, groups) in enumerate(todo):
-                doc = Document(slug, title, url, content)
+            for i, (doc_id, slug, title, url, content, tenant, groups, kind, meta) in enumerate(todo):
+                starts = []
+                if kind == "pdf" and (meta or {}).get("filename"):
+                    progress({"step": "parse", "doc": slug, "done": i, "total": len(todo),
+                              "detail": f"{cfg.parser}{' + OCR' if cfg.ocr == 'on' else ''}"})
+                    path = FILINGS_DIR / meta["filename"]
+                    if path.exists():
+                        content, starts = doc_version(conn, doc_id, path, cfg.parser, cfg.ocr)
+                if cfg.clean == "on":
+                    content, n = strip_boilerplate(content)
+                    stripped += n
+                doc = Document(slug, title, url, content, flat_headings=(kind == "pdf"))
                 progress({"step": "chunk", "doc": slug, "done": i, "total": len(todo)})
                 with stage_span("chunk", "CHAIN", slug, **{"lab.chunker": cfg.chunker}) as span:
                     chunks = chunker.chunk(doc)
+                    if cfg.clean == "on":
+                        keep = []
+                        for c in chunks:
+                            fp = _fingerprint(c.text)
+                            if fp in seen:
+                                dupes += 1
+                                continue
+                            seen.add(fp)
+                            keep.append(c)
+                        chunks = keep
+                contexts = [None] * len(chunks)
+                if helper and chunks:
+                    progress({"step": "context", "doc": slug, "done": i, "total": len(todo), "chunks": len(chunks)})
+                    contexts = contextualize(conn, doc_id, title, content, chunks, helper)
+                pages = [bisect.bisect_right(starts, c.char_start) if starts else None for c in chunks]
+                with stage_span("chunk_out", "CHAIN", slug) as span:
                     set_output(span, {"chunks": len(chunks), "sizes": [len(c.text) for c in chunks],
                                       "headings": [c.heading for c in chunks]})
                 progress({"step": "embed", "doc": slug, "done": i, "total": len(todo),
                           "chunks": len(chunks)})
                 with stage_span("embed", "EMBEDDING", slug,
                                 **{"embedding.model_name": cfg.embed_model}) as span:
-                    vecs = []
-                    for j in range(0, len(chunks), 32):
-                        vecs += embedder.embed([c.text for c in chunks[j:j + 32]])
+                    vecs, pre = [], embedder.doc_prefix()
+                    texts = [pre + (f"{x}\n\n" if x else "") + c.text for c, x in zip(chunks, contexts)]
+                    for j in range(0, len(texts), 32):
+                        vecs += embedder.embed(texts[j:j + 32])
                     set_output(span, {"vectors": len(vecs), "dim": len(vecs[0]) if vecs else 0})
                 with stage_span("index", "CHAIN", slug) as span:
                     with conn.cursor() as cur:
                         cur.executemany(
-                            """INSERT INTO chunks (index_key, doc_id, ord, heading, text,
-                                                   char_start, char_end, embedding, tenant, access_groups)
-                               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                            [(cfg.index_key, doc_id, c.ord, c.heading, c.text, c.char_start,
-                              c.char_end, np.array(v), tenant, groups) for c, v in zip(chunks, vecs)])
+                            """INSERT INTO chunks (index_key, doc_id, ord, heading, text, char_start, char_end,
+                                                   embedding, tenant, access_groups, context, page)
+                               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                            [(cfg.index_key, doc_id, c.ord, c.heading, c.text, c.char_start, c.char_end,
+                              np.array(v), tenant, groups, x, pg)
+                             for c, v, x, pg in zip(chunks, vecs, contexts, pages)])
                     set_output(span, {"doc_id": doc_id, "rows": len(chunks)})
                 total += len(chunks)
             summary = {"built_now": len(todo), "chunks_added": total,
-                       "seconds": round(time.perf_counter() - t0, 1), "trace_id": current_trace_id()}
+                       "seconds": round(time.perf_counter() - t0, 1), "trace_id": current_trace_id(),
+                       "boilerplate_lines_removed": stripped, "duplicate_chunks_dropped": dupes,
+                       "context_cost_usd": helper.cost if helper else 0}
             set_output(root, summary)
-        conn.execute("UPDATE indexes SET built_at = now() WHERE key = %s", (cfg.index_key,))
+        conn.execute("UPDATE indexes SET built_at = now(), stats = coalesce(stats, '{}'::jsonb) || %s::jsonb "
+                     "WHERE key = %s", (json.dumps({k: v for k, v in summary.items() if k != "trace_id"}),
+                                        cfg.index_key))
         flush()
         progress({"step": "done", "done": len(todo), "total": len(todo)})
         return {**index_status(conn, cfg, docs), **summary}
@@ -157,7 +365,8 @@ def _blocked(question: str, p: Persona, cfg: RunConfig, trace_id: str, ms: int, 
 def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None = None,
         golden_id: str | None = None, save: bool = True, gs: dict | None = None,
         golden_set_id: int | None = None, score: bool = False, judge_model: str | None = None,
-        client=None, persona: Persona | None = None, on_event: Callable | None = None) -> dict:
+        client=None, persona: Persona | None = None, on_event: Callable | None = None,
+        history: list[str] | None = None) -> dict:
     """Answer one question as one persona (default: the default persona, an employee).
     `gs` (or `golden_set_id`, default the built-in set) is the golden set used to mark the
     expected passage when the question is one of its questions. `on_event(stage, status, **info)`
@@ -165,11 +374,11 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
     emit = on_event or (lambda *a, **k: None)
     p = persona or access.get_persona(None)
     conn = connect()
-    if not index_status(conn, cfg, docs)["ready"]:
-        raise IndexNotReady(cfg.index_key)
     gs = gs or golden.get(conn, golden_set_id)
     g = golden.find(gs, golden_id) or golden.match(gs, question)
-    retriever = VectorRetriever(conn, OllamaEmbedder(cfg.embed_model), p, emit)
+    embedder = OllamaEmbedder(cfg.embed_model)
+    helper = Helper()
+    retriever = Retriever(conn, embedder, p, emit)
     assembler, generator = DocumentBlockAssembler(), ClaudeGenerator()
     timings = {}
     t_all = time.perf_counter()
@@ -188,17 +397,67 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
             return _blocked(question, p, cfg, trace_id, ms, conn)
         timings["access_ms"] = round((time.perf_counter() - t) * 1000)
         emit("access", "end", ms=timings["access_ms"], detail=f"{p.tenant} · {', '.join(p.groups)}")
-        hits = retriever.retrieve(question, cfg, docs)
-        timings.update(retriever.timings)
+
+        # transform: condense, rewrite or expand the question; route it to a corpus; read filters
+        t = time.perf_counter()
+        tf = {"question": question, "queries": [question], "routing": None, "filters": None, "hyde": None}
+        if any([cfg.condense == "on" and history, cfg.query_transform != "none", cfg.routing == "on",
+                cfg.metadata_filter != "off"]):
+            emit("transform", "start")
+            with stage_span("transform", "CHAIN", question, **{"lab.query_transform": cfg.query_transform}) as span:
+                tf = QueryTransformer(helper).run(question, cfg, history)
+                set_output(span, tf)
+            if tf["routing"]:
+                cfg = cfg.with_overrides(corpus=tf["routing"]["corpus"])
+            timings["transform_ms"] = round((time.perf_counter() - t) * 1000)
+            bits = [f"{len(tf['queries'])} quer{'y' if len(tf['queries']) == 1 else 'ies'}"]
+            if tf["routing"]:
+                bits.append(f"routed to {tf['routing']['corpus']}")
+            if tf["filters"]:
+                bits.append("filters " + ", ".join(f"{k}={v}" for k, v in tf["filters"].items()))
+            emit("transform", "end", ms=timings["transform_ms"], detail="; ".join(bits))
+        search_q = tf["question"]
+
+        scope = docs or corpus_docs(conn, cfg.corpus)
+        if not index_status(conn, cfg, scope)["ready"]:
+            emit("index", "start", detail="building this index for the corpus (first use)")
+            t = time.perf_counter()
+            ensure_index(cfg, lambda x: emit("index", "progress", detail=f"{x.get('step')} {x.get('done', '')}"
+                                             f"/{x.get('total', '')}"), scope)
+            timings["index_build_ms"] = round((time.perf_counter() - t) * 1000)
+            emit("index", "end", ms=timings["index_build_ms"])
+
+        if cfg.context_mode == "none":
+            hits, extra = [], []
+            emit("retrieve", "skipped", detail="no RAG: the model answers from its own knowledge")
+        else:
+            want = max(cfg.top_k, cfg.top_k + cfg.distractors, 30 if cfg.context_mode == "long" else 0)
+            cand = retriever.retrieve(search_q, cfg, docs, queries=tf["queries"], filters=tf["filters"],
+                                      helper=helper, limit=want)
+            timings.update(retriever.timings)
+            extra = cand[cfg.top_k:]
+            if cfg.reranker != "none":
+                hits = Reranker().rerank(search_q, cand, cfg, retriever.board, helper, emit)
+                timings["rerank_ms"] = retriever.board.get("rerank_ms")
+            else:
+                hits = cand[:cfg.top_k]
+        builder = ContextBuilder(conn, embedder, retriever)
         t = time.perf_counter()
         emit("assemble", "start")
-        content = assembler.assemble(question, hits)
+        if cfg.context_mode == "long":
+            ctx = builder.long_context(cfg, hits + extra)
+        elif hits:
+            ctx = builder.build(search_q, cfg, hits, extra)
+        else:
+            ctx = []
+        content = assembler.assemble(search_q, ctx)
         timings["assemble_ms"] = round((time.perf_counter() - t) * 1000)
-        emit("assemble", "end", ms=timings["assemble_ms"], detail=f"{len(hits)} document blocks")
+        emit("assemble", "end", ms=timings["assemble_ms"], detail=f"{len(ctx)} document blocks, "
+             f"{sum(len(h.text) for h in ctx):,} chars")
         t = time.perf_counter()
         emit("generate", "start")
-        if hits:
-            answer = generator.generate(content, hits, cfg)
+        if ctx or cfg.context_mode == "none":
+            answer = generator.generate(content, ctx, cfg)
             detail = f"{answer.usage['output_tokens']} tokens out, {len(answer.citations)} cited"
         else:  # nothing this persona may read matched: there is nothing to send to the model
             answer = Answer(NO_PASSAGES, [], {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0},
@@ -209,11 +468,13 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
         set_output(root, answer.text)
     timings["total_ms"] = round((time.perf_counter() - t_all) * 1000)
     flush()
-
+    if helper.calls:  # small Claude calls inside the pipeline count towards the run's cost
+        answer.usage = {**answer.usage, "helper_cost_usd": helper.cost, "helper_calls": helper.calls,
+                        "cost_usd": round(answer.usage.get("cost_usd", 0) + helper.cost, 6)}
     gold = None
     if g and g["answerable"] and g["evidence"]:
         ids = golden.evidence_chunks(conn, g, cfg.index_key, docs)
-        ranks = retriever.full_rank(ids, cfg, docs)
+        ranks = retriever.full_rank(ids, cfg, docs) if retriever.qvec is not None else {}
         in_top = [h.rank for h in hits if h.chunk_id in ids]
         gold = {"id": g["id"], "chunk_ids": ids, "ranks": ranks,
                 "best_rank": min(ranks.values()) if ranks else None,
@@ -226,11 +487,14 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
     gold_ids = gold.get("chunk_ids", []) if gold else []
     retrieved = [{"rank": h.rank, "chunk_id": h.chunk_id, "doc": h.doc_slug, "title": h.doc_title,
                   "heading": h.heading, "url": h.url, "score": round(h.score, 4), "text": h.text,
+                  "page": h.page, "kind": h.kind, "found_by": list(h.found_by), "context": h.context,
+                  "before_rerank": getattr(h, "before_rerank", None),
+                  "rerank_score": getattr(h, "rerank_score", None),
                   "gold": h.chunk_id in gold_ids,
-                  "cited": any(c["chunk_id"] == h.chunk_id for c in answer.citations)} for h in hits]
+                  "cited": any(c["chunk_id"] == h.chunk_id for c in answer.citations)} for h in ctx]
     # Quality scorecard: free KPIs always; the graded ones (one Claude call) when score=True.
     qual = {"kpis": quality.free_kpis(answer.text, retrieved, answer.citations), "scored": False}
-    if score and hits:
+    if score and ctx:
         emit("evaluate", "start")
         with stage_span("evaluate", "EVALUATOR", question,
                         **{"lab.judge_model": judge_model or SETTINGS.judge_model}) as span:
@@ -249,8 +513,9 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
         emit("evaluate", "end", detail="scorecard ready")
 
     # Access view: what this persona could not see, and the audit entry.
-    used = [h.chunk_id for h in hits]
-    acc = access.access_report(conn, p, cfg.index_key, retriever.qvec, cfg.top_k, used, docs)
+    used = [h.chunk_id for h in ctx]
+    qvec = retriever.qvec if retriever.qvec is not None else np.array(embedder.embed_query(question, cfg.corpus))
+    acc = access.access_report(conn, p, cfg.index_key, qvec, cfg.top_k, used, scope)
     acc["audit"] = access.audit(conn, p, question, "answered" if hits else "no_passages", cfg.index_key,
                                 used, acc["filtered_out_of_top_k"], trace_id)
     if save:
@@ -280,4 +545,9 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
         "blocked": False,
         "persona": p.as_dict(),
         "access": acc,
+        "board": retriever.board,
+        "index": {**index_status(conn, cfg, scope), "stats": (conn.execute(
+            "SELECT stats FROM indexes WHERE key=%s", (cfg.index_key,)).fetchone() or [None])[0]},
+        "transform": tf,
+        "corpus": cfg.corpus,
     }
