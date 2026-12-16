@@ -1,13 +1,57 @@
 "use client";
-import type { ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { OptionSchema } from "@/lib/types";
 
-/** An ⓘ that shows its content on hover or keyboard focus. */
+const GAP = 6, MARGIN = 8;
+
+/** An ⓘ that shows its content on hover or keyboard focus. The body is drawn at the top level of the
+ *  page (a portal) with fixed position, placed below or above the icon and kept inside the window, so a
+ *  scrolling list, drawer or card can never clip it. */
 export default function InfoTip({ children, wide }: { children: ReactNode; wide?: boolean }) {
+  const anchor = useRef<HTMLSpanElement>(null);
+  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number; width: number } | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const show = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current);
+    const a = anchor.current; if (!a) return;
+    const r = a.getBoundingClientRect(), vw = window.innerWidth, vh = window.innerHeight;
+    const width = Math.min(wide ? 460 : 300, vw - 2 * MARGIN);
+    const left = Math.max(MARGIN, Math.min(r.right - width + 10, vw - width - MARGIN));
+    const below = vh - r.bottom - GAP - MARGIN, above = r.top - GAP - MARGIN;
+    setPos(below >= 260 || below >= above
+      ? { left, top: r.bottom + GAP, maxHeight: below, width }
+      : { left, bottom: vh - r.top + GAP, maxHeight: above, width });
+  }, [wide]);
+  const hide = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setPos(null), 120);
+  }, []);
+
+  useEffect(() => {
+    if (!pos) return;
+    const close = (e: Event) => {
+      if (e.target instanceof Element && e.target.closest(".infotip-body")) return;  // scrolling the tooltip itself
+      setPos(null);
+    };
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => { window.removeEventListener("scroll", close, true); window.removeEventListener("resize", close); };
+  }, [pos]);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+
   return (
-    <span className="infotip" tabIndex={0} onClick={(e) => e.preventDefault()}>
+    <span ref={anchor} className="infotip" tabIndex={0} onClick={(e) => e.preventDefault()}
+      onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}>
       <span className="infotip-i" aria-hidden>i</span>
-      <span className={`infotip-body ${wide ? "wide" : ""}`} role="tooltip">{children}</span>
+      {pos && typeof document !== "undefined" && createPortal(
+        <span className="infotip-body open" role="tooltip"
+          style={{ position: "fixed", left: pos.left, top: pos.top, bottom: pos.bottom, width: pos.width, maxHeight: pos.maxHeight }}
+          onMouseEnter={() => { if (timer.current) clearTimeout(timer.current); }} onMouseLeave={hide}
+          onWheel={(e) => e.stopPropagation()}>
+          {children}
+        </span>, document.body)}
     </span>
   );
 }
