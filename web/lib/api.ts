@@ -3,7 +3,7 @@ import type {
   AskResult, AuditEntry, ConceptCatalog, GoldenExplain, JudgeBias, MetricsExplain, PoisonResult, ForgetResult, RedTeamResult, Config, ControlResult, Doc, DocChunks, Persona, RunSettings, StageSchema,
   StreamEvent, DraftResult, EvalListItem, EvalResult, Experiment, ExperimentSummary,
   GoldenQ, GoldenQuestion, GoldenSet, GoldenSetSummary, IndexStatus, Job, NamedConfig, Options,
-  EditResult, EmbeddingMap, EvalVariant, OcrDemo, ParseCompare, Playground,
+  EditResult, EmbeddingMap, EvalVariant, OcrDemo, ParseCompare, Playground, AccessChange,
 } from "./types";
 
 export const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -40,11 +40,17 @@ export const api = {
       `/documents/${encodeURIComponent(slug)}?` +
         new URLSearchParams({ chunker: c.chunker, chunk_chars: String(c.chunk_chars), chunk_overlap: String(c.chunk_overlap), embed_model: c.embed_model }),
     ),
-  upload: (file: File) => {
+  upload: (file: File, label?: { tenant: string; groups: string[] } | null) => {
     const fd = new FormData();
     fd.append("file", file);
+    if (label) { fd.append("tenant", label.tenant); fd.append("groups", label.groups.join(",")); }
     return req<Job>("/documents", { method: "POST", body: fd });
   },
+  accessScopes: () => req<{ tenants: string[]; groups: string[]; personas: Persona[] }>("/access/scopes"),
+  setAccess: (slug: string, tenant: string, groups: string[]) =>
+    put<AccessChange>(`/documents/${encodeURIComponent(slug)}/access`, { tenant, groups }),
+  resetAccess: (slug: string) =>
+    req<AccessChange>(`/documents/${encodeURIComponent(slug)}/access`, { method: "DELETE" }),
   deleteDocument: (slug: string) => req(`/documents/${encodeURIComponent(slug)}`, { method: "DELETE" }),
   indexStatus: (c: Config, docs?: string[] | null) => post<IndexStatus>("/indexes/status", { ...c, docs: docs || null }),
   buildIndex: (c: Config, docs?: string[] | null) => post<Job>("/indexes", { ...c, docs: docs || null }),

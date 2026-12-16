@@ -51,7 +51,12 @@ export type Doc = {
   meta: { pages?: number; tables?: number; pictures?: number; seconds?: number; filename?: string };
   tenant?: string | null;
   access_groups?: string[];
+  access_rule?: string | null; // "set by hand…" or the labels.yml rule that set the label
 };
+
+/** What PUT/DELETE /documents/{slug}/access changed. */
+export type AccessChange = { slug: string; tenant: string; groups: string[]; rule: string;
+  chunks_updated: number; cached_answers_dropped: number; readers: string[] };
 
 export type DocChunks = Doc & {
   content: string;
@@ -291,7 +296,7 @@ export type Persona = {
   has_identity: boolean;
 };
 
-export type OptionChoice = { value: string; label: string };
+export type OptionChoice = { value: string; label: string; note?: string };
 
 /** One setting a pipeline stage declares (GET /stages). The options drawer renders these. */
 export type OptionSchema = {
@@ -306,6 +311,7 @@ export type OptionSchema = {
   step?: number;
   rebuilds_index?: boolean;
   phase?: string;
+  when?: string; // when to use it (data/concepts/option_guide.yml)
 };
 
 export type StageSchema = {

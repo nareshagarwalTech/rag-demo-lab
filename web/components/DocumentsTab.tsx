@@ -5,6 +5,7 @@ import type { Config, Doc, DocChunks, Job, Options } from "@/lib/types";
 import Plot, { slotColor, themedLayout } from "./Plot";
 import DataOverview from "./DataOverview";
 import { collectionName } from "@/lib/collections";
+import AccessEditor from "./AccessEditor";
 
 type Props = {
   docs: Doc[];
@@ -172,6 +173,7 @@ export default function DocumentsTab({ docs, reloadDocs, options, theme }: Props
                 <span className="pill">parsed by Docling in {doc.meta.seconds}s</span>
               </div>
             )}
+            <AccessEditor doc={doc} onSaved={() => { reloadDocs(); }} />
             <div className="row wrap chunk-ctl" style={{ gap: 10, alignItems: "flex-end" }}>
               <label className="field"><span>Chunker</span>
                 <select value={cfg.chunker} onChange={(e) => setCfg({ ...cfg, chunker: e.target.value })}>

@@ -186,7 +186,7 @@ def corpus_docs(conn, corpus: str, planted: str = "off") -> list[str] | None:
 def upsert_document(conn, slug, title, url, content, source="handbook", kind="md", meta=None) -> int:
     """Insert or update a document. If its text changed, its chunks in every index are dropped.
     Its access label (tenant, groups) comes from data/access/labels.yml."""
-    lab = label_for(slug)
+    lab = label_for(slug, conn=conn)
     row = conn.execute("SELECT id, content FROM documents WHERE slug=%s", (slug,)).fetchone()
     if row:
         if row[1] != content:

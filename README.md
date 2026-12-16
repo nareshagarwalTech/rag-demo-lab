@@ -106,6 +106,52 @@ and free; documents already built with the same settings are reused); 4) ask a q
 Retrieval is limited to the chosen documents, and the run shows the live pipeline strip, the cited
 answer and its cost per stage.
 
+- **Layout:** the four steps are full-width sections, top to bottom; click a step's title to open or
+  close it (closed, it shows a one-line summary). Settings are a grid of collapsible cards, one per
+  pipeline step, in two rows: *Ingest* (runs when the index is built) and *Query* (runs on every
+  question). Expand all / Collapse all open every step card at once.
+- **Tooltips:** every setting has an ⓘ with *What* it does, *When* to use it, and what each dropdown
+  choice means, with the selected one highlighted; the selected choice is also explained under its
+  dropdown. The "when" and per-choice text live in `data/concepts/option_guide.yml`, and `GET /stages`
+  merges them into each option (`when`, and `note` on each choice).
+- **Who may read a document:** before uploading, choose the company and groups (or a preset such as
+  "HR only"); the dropzone shows which personas will be able to read it. For an existing document,
+  click its access button in the list (or open it on the Data tab) to change its label. The preview
+  lists who can read it and who gets "I don't know". See *Setting access per document* below.
+
+#### The boxes under Run
+
+Each box is one step of the query pipeline, left to right (Access, Request guards, Route, …, Check
+output). Under each name: its time, its cost, and what it did on this run; hover a box for the full
+description. Colours: **green dot** the step ran; **faded, hollow dot** it was skipped, because its
+setting is off (for example Rerank with reranker "none") or it wasn't needed (after a cache hit);
+**blue, pulsing** running now; **red** the step stopped the request (no identity, a refused or
+blocked question); **grey dot** not reached yet. The legend under the strip counts how many ran and
+how many were skipped.
+
+#### Setting access per document
+
+A document's access label is its **company (tenant)** and its **groups**. A persona can read it when
+the companies match and the persona holds at least one of its groups; everyone else searches as if it
+did not exist, so the same question gives them a different answer, or "I don't know".
+
+1. **Label.** `documents.tenant` and `documents.access_groups` (a `TEXT[]`). Rules in
+   `data/access/labels.yml` set them; a label set in the UI is stored in `label_overrides` and wins
+   over the rules, including after a restart (`DELETE /documents/{slug}/access` goes back to the rule).
+2. **Copied down.** Every chunk and summary carries the same two columns. `PUT /documents/{slug}/access`
+   (or `tenant` and `groups` on `POST /documents`) updates the document, its chunks in every index and
+   its summaries in one transaction, and drops cached answers built from it.
+3. **Identity per request.** Each question runs in a transaction that switches to the `lab_reader`
+   role and sets `app.tenant` and `app.groups` from the persona with `SET LOCAL`.
+4. **Row-level security.** The policy on `chunks` is
+   `tenant = current_setting('app.tenant') AND access_groups && string_to_array(current_setting('app.groups'), ',')`.
+   Vector, keyword and SPLADE search all run under it, so a restricted chunk is never a candidate. It
+   is enforced by Postgres, before ranking, not by the app or the prompt.
+5. **Audit.** Every question logs persona, groups, chunks used and chunks filtered.
+
+Checked: a file uploaded as "HR only" gave Employee "I don't know" (1 chunk hidden) and HR the answer;
+relabelled to all-staff, Employee got the answer; the label survived an API restart.
+
 ### Control room (Phase 1)
 
 - **Top bar:** the persona switcher, which shows the persona's tenant and access groups. **Compare

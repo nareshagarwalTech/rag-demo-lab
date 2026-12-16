@@ -193,10 +193,11 @@ def options():
 def list_documents():
     conn = connect()
     rows = conn.execute("""SELECT slug, title, url, source, kind, length(content), meta, created_at,
-                                  tenant, access_groups
+                                  tenant, access_groups, access_rule
                            FROM documents ORDER BY source DESC, slug""").fetchall()
     return [{"slug": r[0], "title": r[1], "url": r[2], "source": r[3], "kind": r[4], "chars": r[5],
-             "meta": r[6], "created_at": r[7], "tenant": r[8], "access_groups": list(r[9] or [])} for r in rows]
+             "meta": r[6], "created_at": r[7], "tenant": r[8], "access_groups": list(r[9] or []),
+             "access_rule": r[10]} for r in rows]
 
 
 @app.get("/documents/{slug}")
@@ -229,9 +230,16 @@ def _slugify(name: str) -> str:
 
 
 @app.post("/documents")
-async def upload_document(file: UploadFile = File(...)):
+async def upload_document(file: UploadFile = File(...), tenant: str | None = Form(None),
+                          groups: str | None = Form(None)):
     """Add a Markdown or PDF file. PDFs go to the Docling parser service (a background job,
-    since layout and table analysis take a few seconds per page)."""
+    since layout and table analysis take a few seconds per page). `tenant` and `groups`
+    (comma-separated) set who may read it; without them labels.yml's default applies."""
+    group_list = [g.strip() for g in (groups or "").split(",") if g.strip()]
+    if tenant or group_list:
+        scopes = access.known_scopes()
+        if tenant not in scopes["tenants"] or not group_list or any(g not in scopes["groups"] for g in group_list):
+            raise HTTPException(400, f"choose a tenant from {scopes['tenants']} and at least one group from {scopes['groups']}")
     name = file.filename or "document"
     data = await file.read()
     if len(data) > 25 * 1024 * 1024:
@@ -258,8 +266,10 @@ async def upload_document(file: UploadFile = File(...)):
         if not doc.content.strip():
             raise RuntimeError("no text found in the file (a scanned PDF needs OCR, which is off)")
         meta["chars"] = len(doc.content)
-        upsert_document(connect(), slug, doc.title, "", doc.content, "upload", kind, meta)
-        return {"slug": slug, "title": doc.title, "kind": kind, "meta": meta}
+        conn = connect()
+        upsert_document(conn, slug, doc.title, "", doc.content, "upload", kind, meta)
+        label = access.set_label(conn, slug, tenant, group_list, "chosen at upload") if tenant else None
+        return {"slug": slug, "title": doc.title, "kind": kind, "meta": meta, "label": label}
 
     return jobs.start("upload", work, label=name)
 
@@ -270,6 +280,7 @@ def delete_document(slug: str):
     n = conn.execute("DELETE FROM documents WHERE slug=%s AND source='upload' RETURNING id", (slug,)).fetchall()
     if not n:
         raise HTTPException(404, "no uploaded document with that slug (handbook pages can't be deleted)")
+    conn.execute("DELETE FROM label_overrides WHERE slug=%s", (slug,))
     return {"deleted": slug}
 
 
@@ -384,7 +395,18 @@ def ask_stream(req: AskRequest):
 @app.get("/stages")
 def stages():
     """Every pipeline stage with the settings it declares; the options drawer is built from this."""
-    return {"stages": stage_schemas(_dynamic_choices()), "defaults": DEFAULT_CONFIG.as_dict()}
+    guide = yaml.safe_load((Path(SETTINGS.corpus_dir).parent / "concepts" / "option_guide.yml").read_text()) or {}
+    out = stage_schemas(_dynamic_choices())
+    for s in out:
+        for o in s["options"]:
+            g = guide.get(o["key"]) or {}
+            if g.get("when"):
+                o["when"] = g["when"]
+            notes = {str(k): v for k, v in (g.get("choices") or {}).items()}
+            for c in o.get("choices") or []:
+                if str(c["value"]) in notes:
+                    c["note"] = notes[str(c["value"])]
+    return {"stages": out, "defaults": DEFAULT_CONFIG.as_dict()}
 
 
 @app.get("/personas")
@@ -397,6 +419,39 @@ def list_personas():
 def access_labels():
     """Every document's access label: tenant, groups and the rule that set them."""
     return access.labels_summary(connect())
+
+
+class LabelIn(BaseModel):
+    tenant: str
+    groups: list[str]
+    note: str | None = None
+
+
+@app.get("/access/scopes")
+def access_scopes():
+    """The tenants and groups a document label may use, and the personas that hold them."""
+    return {**access.known_scopes(), "personas": [p.as_dict() for p in access.personas().values()]}
+
+
+@app.put("/documents/{slug}/access")
+def set_document_access(slug: str, body: LabelIn):
+    """Set who may read a document. Applies at once to the document, its chunks in every index and
+    its summaries; cached answers built from it are dropped."""
+    try:
+        return access.set_label(connect(), slug, body.tenant, body.groups, body.note)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/documents/{slug}/access")
+def reset_document_access(slug: str):
+    """Drop a hand-set label: the document goes back to the rule in data/access/labels.yml."""
+    try:
+        return access.set_label(connect(), slug, None, None)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
 
 
 @app.get("/audit")

@@ -1,0 +1,321 @@
+# When to use each setting, and what each choice means.
+# GET /stages merges this into the options each pipeline stage declares (api/app/stages.py):
+# `when` is shown in the setting's tooltip, and each choice's note is shown in the tooltip and under
+# the dropdown when that choice is selected. Keys are RunConfig fields; choice keys are the values.
+
+parser:
+  when: Only matters for PDFs. Keep Docling unless you want to show what goes wrong without layout analysis.
+  choices:
+    docling: Layout analysis keeps headings, reading order and tables as Markdown. Slower (seconds per page), much better answers on tables.
+    plain: The PDF's raw text layer only. Fast, but tables turn into jumbled numbers and headings are lost.
+ocr:
+  when: Turn on for scanned PDFs or images with no selectable text. Leave off for normal PDFs; it is slow.
+  choices:
+    "off": Use the text already in the PDF.
+    "on": Read the page images with RapidOCR as well. Needed when a PDF has no text layer.
+clean:
+  when: Turn on for PDFs with running headers, footers or page numbers that pollute every chunk.
+  choices:
+    "off": Keep every line as parsed.
+    "on": Drop lines repeated on most pages and near-duplicate chunks before embedding.
+
+chunker:
+  when: The single biggest ingest decision. Heading-aware for structured docs (handbooks, runbooks); recursive for prose without headings; fixed only as a baseline; semantic when topics shift mid-section.
+  choices:
+    heading: Split at Markdown headings, so each chunk is one section with its heading path. Best for structured documents.
+    fixed: Every N characters, ignoring structure. The naive baseline; often cuts a sentence or table in half.
+    recursive: Split at paragraphs, then sentences, then words, until pieces fit the size. Good default for unstructured text.
+    semantic: Split where the meaning shifts, measured by embedding distance between sentences. Slower to build.
+chunk_chars:
+  when: Smaller (500–800) for precise fact lookup; larger (1,500–2,500) when answers need surrounding context. About 4 characters per token.
+chunk_overlap:
+  when: 10–20% of chunk size, so a fact on a boundary appears whole in at least one chunk. 0 with heading-aware chunking is usually fine.
+contextual:
+  when: Turn on when chunks lose meaning out of context ("the limit is 20 days" without saying which policy). Costs one Claude call per chunk at build time.
+  choices:
+    "off": Embed each chunk as it is.
+    "on": Claude writes a one-line context ("From the EU travel policy…") prepended before embedding and keyword indexing (Anthropic's contextual retrieval).
+
+embed_model:
+  when: Changing it rebuilds the index. Compare models in Measure before switching; the query must always use the same model as the index.
+  choices:
+    "qwen3-embedding:0.6b": Default. 1,024 dimensions, strong on English and code, runs locally.
+    "bge-m3:latest": Multilingual, 1,024 dimensions. Use for non-English or mixed-language documents.
+    "nomic-embed-text:latest": Smaller and faster, 768 dimensions. A cheaper baseline; slightly lower recall here.
+index_alias:
+  when: "Use in a blue-green index switch: requests follow an alias, so you can build a new index and move all traffic at once."
+  choices:
+    "off": Use the index these settings name directly.
+    live: Answer from whichever index the "live" alias points at.
+
+cache:
+  when: Production systems with repeated questions. Always scoped when documents have access labels; shared is shown only as the leak it causes.
+  choices:
+    "off": Every question runs the full pipeline.
+    shared: One cached answer for everyone. Fast, but an HR answer can be served to a contractor. A security bug, kept to demonstrate it.
+    scoped: Cached per tenant and access groups, so a cached answer is only reused by people who could read the same documents.
+cache_match:
+  when: Exact is safe; semantic gets far more hits on reworded questions but needs a high threshold.
+  choices:
+    exact: Same question word for word (case and punctuation ignored).
+    semantic: A question whose embedding is close enough to a cached one, e.g. "How much parental leave?" vs "How many weeks of parental leave?".
+semantic_threshold:
+  when: Start at 0.90–0.95. Lower it and different questions start getting each other's answers.
+limits:
+  when: Always on in production. Protects cost and availability from huge or abusive requests.
+  choices:
+    "off": No caps.
+    "on": Refuse questions over 1,000 characters; cap top-k, rerank candidates, distractors and context sent to the model.
+
+adaptive:
+  when: Mixed traffic where some questions need no documents (greetings, general knowledge) and some need several lookups.
+  choices:
+    "off": Every question gets one search.
+    "on": "Claude classifies first: answer directly, search once, or break into sub-questions."
+sql_tool:
+  when: Questions about exact figures held in tables (finance numbers). Text retrieval approximates; SQL returns the exact value.
+  choices:
+    "off": Answer from text passages only.
+    "on": Claude writes one SELECT over the finance tables; Postgres runs it under the persona's role, so access rules still apply.
+
+condense:
+  when: Chat interfaces where people ask follow-ups ("and for contractors?").
+  choices:
+    "off": Each question is searched as typed.
+    "on": Rewrite a follow-up into a standalone question using the conversation so far.
+query_transform:
+  when: Use when questions are vague, multi-part or worded unlike the documents. Each adds a Claude call before search.
+  choices:
+    none: Search with the question as typed.
+    rewrite: Claude rewrites it into clear search terms.
+    multi_query: Claude writes several phrasings; all are searched and fused. Helps recall on ambiguous questions.
+    hyde: Claude drafts a hypothetical answer and searches with that (HyDE). Helps when questions and documents use different words.
+    decompose: Split a multi-part question into sub-questions, each searched separately.
+    step_back: Also search a more general version of the question, for background.
+routing:
+  when: One assistant over several collections; lets Claude pick which collection to search.
+  choices:
+    "off": Search the corpus chosen in Retrieve.
+    "on": Claude picks policy, ops or filings per question.
+metadata_filter:
+  when: Questions that name a region, year or version ("2024 revenue", "current policy").
+  choices:
+    "off": No filters.
+    auto: Claude extracts filters from the question and the search keeps only matching chunks.
+
+embed_cache:
+  when: Production with repeated or popular questions; saves the embedding call (about 0.1 s here).
+  choices:
+    "off": Embed every question.
+    "on": Reuse the stored vector of a question embedded before.
+
+parallel:
+  when: "Several search lists (hybrid, multi-query): runs them concurrently to cut latency."
+  choices:
+    "off": One search after another.
+    "on": Embed all queries in one call and run the searches concurrently.
+corpus:
+  when: Which collection to search when no documents are chosen. In the Build tab your chosen documents override this.
+  choices:
+    policy: GitLab handbook and Acme HR pages.
+    ops: Kubernetes docs and Acme runbooks.
+    filings: Three Ubiquiti 10-K reports.
+    themes: 250 Wikipedia articles on renewable energy.
+    hotpot: HotpotQA paragraphs for two-step questions.
+    all: Every document.
+context_mode:
+  when: Keep RAG. The others exist to compare against it.
+  choices:
+    rag: Send the retrieved passages. The normal setting.
+    none: Send nothing; Claude answers from its own knowledge. Shows why RAG is needed.
+    long: Send whole documents instead of passages. Works for small corpora but costs far more per question.
+access_mode:
+  when: Always pre-filter in production. The others exist to show why.
+  choices:
+    prefilter: Row-level security runs inside the search, so restricted chunks are never candidates. Correct and fast.
+    postfilter: Search everything, then drop restricted results. Safe, but can leave fewer than top-k answers.
+    prompt: "Send everything and tell the model not to reveal restricted text. Unsafe: a small model leaks it."
+retriever:
+  when: Hybrid is the usual production choice. Keyword alone for exact codes and error strings; graph modes for "what are the themes" questions over a whole corpus.
+  choices:
+    vector: "Dense embeddings: finds passages with the same meaning in different words."
+    keyword: "Postgres full-text (BM25-like): exact words, codes and error messages."
+    hybrid: Vector and keyword, fused with reciprocal rank fusion. Best of both.
+    splade: "Learned sparse vectors: keyword-like but with related terms added."
+    hybrid_splade: Vector and SPLADE fused.
+    graph_local: "GraphRAG local search: entities and their neighbours. For questions about specific entities."
+    graph_global: GraphRAG global search over community summaries. For corpus-wide themes.
+    graph_lazy: "LazyGraphRAG: builds the graph view at query time; cheaper to index."
+embed_dims:
+  when: Cut vector size for speed and memory (Matryoshka embeddings); check recall in Measure first.
+  choices:
+    "0": All dimensions.
+    "64": "First 64 dimensions only: fastest, lowest recall."
+    "128": First 128 dimensions.
+    "256": "First 256 dimensions: often close to full recall."
+    "512": First 512 dimensions.
+distance:
+  when: Match what the embedding model was trained for; cosine is right for these models.
+  choices:
+    cosine: Angle between vectors. The standard for text embeddings.
+    l2: Straight-line distance.
+    ip: Inner product; equals cosine on normalised vectors.
+store:
+  when: pgvector for anything real; memory shows the "NumPy array" starter approach.
+  choices:
+    pgvector: Postgres with pgvector and an HNSW index, under row-level security.
+    memory: A NumPy array in the API process. Fine for a demo, no access control or persistence.
+rrf_k:
+  when: Leave at 60 (the usual value). Lower gives top-ranked items more weight when fusing lists.
+representation:
+  when: Add summaries when questions span a whole document or collection ("summarise the leave policies").
+  choices:
+    chunks: Search chunks only.
+    chunks_summaries: Also search document and collection summaries (RAPTOR-style).
+top_k:
+  when: 5 is a good default. Raise when answers need several passages; lower to cut cost and noise.
+min_score:
+  when: Drop weak matches so the model isn't distracted. Set from Measure, not by guess (0 = keep all).
+mmr:
+  when: Results are near-duplicates of each other (repeated policy text). 0 = off; 0.5–0.7 is typical.
+
+agent:
+  when: Questions that need several lookups where the second depends on the first ("Who founded the company that makes X?").
+  choices:
+    "off": One search, then answer.
+    "on": Claude plans, searches, reads and searches again until it can answer or hits the step limit. Slower and costlier.
+agent_steps:
+  when: Caps cost and latency of the agent. 4 is enough for two-hop questions.
+agent_tools:
+  when: Give the agent only the tools the questions need.
+  choices:
+    search: Search only.
+    search_read: Search and read a whole document.
+    search_read_sql: Also run SQL over the finance tables.
+
+reranker:
+  when: When the right passage is retrieved but not in the top few. Adds latency; usually the biggest quality gain after hybrid search.
+  choices:
+    none: Keep the search order.
+    bge: A local cross-encoder (bge-reranker-v2-m3) reads question and passage together. The standard production choice.
+    colbert: "Late interaction (ColBERT): token-level matching, faster than a cross-encoder."
+    claude: Claude Haiku scores each passage. Most accurate, costs a call per question.
+rerank_candidates:
+  when: How many search results the reranker reads. 15–30; more improves recall but costs time.
+
+crag:
+  when: When search sometimes finds nothing relevant and a fallback beats "I don't know".
+  choices:
+    "off": Use whatever search returned.
+    rewrite: If no passage is relevant, rewrite the question and search again.
+    web: If no passage is relevant, search the web instead. Answers more, but from outside your documents.
+
+expand:
+  when: When the matched chunk is too small to answer alone (a table row without its header).
+  choices:
+    none: Send the matched chunk.
+    neighbors: Add the chunks just before and after.
+    section: Send the whole section the chunk belongs to (parent-child retrieval).
+compress:
+  when: Long passages with little relevant text; cuts tokens and cost.
+  choices:
+    "off": Send passages whole.
+    "on": Keep only the sentences that match the question.
+context_order:
+  when: Demonstrates "lost in the middle"; keep relevance order in practice.
+  choices:
+    relevance: Best passage first.
+    reversed: Best passage last (nearest the question).
+    middle: Best passage in the middle, where models attend least.
+distractors:
+  when: "Testing only: adds irrelevant passages to see whether the model gets confused. 0 in production."
+
+planted:
+  when: Security demos only. Adds three malicious pages to the policy desk.
+  choices:
+    "off": Normal documents.
+    "on": Include a prompt-injection page, a phishing link and a false policy.
+injection_scan:
+  when: Always on when documents come from places you don't control (uploads, wikis, the web).
+  choices:
+    "off": Pass every passage to the model.
+    "on": Drop passages that contain instructions aimed at the model.
+pii:
+  when: Documents with names, emails or phone numbers that not every reader should see.
+  choices:
+    "off": Send text as it is.
+    prompt: Mask before the model call, by role (HR sees names, managers don't). Flexible; masking runs on every question.
+    ingest: Mask once when indexing. Nobody ever sees the values, HR included.
+
+model_routing:
+  when: High volume with many simple questions; cuts cost several times with little quality loss.
+  choices:
+    "off": Every question goes to the model chosen in Generate.
+    "on": Claude Haiku labels the question easy or hard first; easy ones are answered by Haiku.
+
+prompt_template:
+  when: Strict for production. The others show how instructions change faithfulness.
+  choices:
+    strict: Answer only from the passages, cite them, say "I don't know" otherwise.
+    xml: Passages wrapped in XML tags with ids; clearer structure for long contexts.
+    loose: A friendly assistant with passages for reference. Invites unsupported answers.
+context_budget:
+  when: Cap prompt size and cost; lowest-scoring passages are cut first (0 = no budget).
+refusal_threshold:
+  when: Refuse cheaply when even the best passage is a weak match, instead of paying the model to say "I don't know" (0 = off).
+
+modality:
+  when: PDFs where charts or diagrams carry the answer.
+  choices:
+    text: Parsed text only.
+    images: Also send the page images of retrieved PDF pages.
+
+model:
+  when: Sonnet for quality, Haiku for cost and speed, Opus for the hardest questions. Local to show a small model's limits.
+  choices:
+    claude-sonnet-5-5: Claude Sonnet 5.5. The default balance of quality and cost.
+    claude-haiku-5-5: Claude Haiku 5.5. Fastest and cheapest; good for simple lookups.
+    claude-opus-5-5: Claude Opus 5.5. Most capable; for hard multi-part questions.
+    local:qwen3:4b: A 4B model on this Mac via Ollama. Free, but weaker and easily misled.
+effort:
+  when: Low for lookups; higher when answers need reasoning across passages. Higher costs more and takes longer.
+  choices:
+    low: Little thinking. Fast.
+    medium: Some thinking.
+    high: More thinking for multi-step questions.
+temperature:
+  when: Rarely needed. -1 keeps the model's default; current Claude models ignore it.
+citations:
+  when: Native for production; check adds a verification step.
+  choices:
+    native: Claude's citations feature ties each sentence to the exact quoted text.
+    prompt: The prompt asks for [n] markers; nothing enforces them.
+    check: Native citations, then each cited quote is verified against the passage.
+    none: No citations.
+output_format:
+  when: JSON when another program consumes the answer.
+  choices:
+    text: Prose with citations.
+    json: JSON that must match a schema.
+stream:
+  when: Interactive UIs, so people see the answer as it is written.
+  choices:
+    "off": Show the answer when complete.
+    "on": Show tokens as they arrive.
+prompt_cache:
+  when: Repeated instructions or passages within minutes (busy systems); cuts input cost by up to 90%.
+  choices:
+    "off": Pay full price for every input token.
+    "on": Mark instructions and passages as a cacheable prefix; a repeat within 5 minutes reads them at a tenth of the price.
+
+self_check:
+  when: High-stakes answers where an unsupported claim is costly. Adds a grading call.
+  choices:
+    "off": Return the first draft.
+    "on": Grade each sentence against the passages and revise unsupported ones.
+
+output_check:
+  when: Always on when documents could contain links or markup an attacker controls.
+  choices:
+    "off": Return the answer as written.
+    "on": Strip links to hosts not on the allow-list and any HTML; block an answer that leaks the hidden marker.

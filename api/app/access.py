@@ -73,9 +73,18 @@ def get_persona(pid: str | None) -> Persona:
 
 # ---------------------------------------------------------------- labels
 
-def label_for(slug: str, rules: dict | None = None) -> dict:
-    """The access label of a document: tenant, groups, and the rule that set them."""
+def label_for(slug: str, rules: dict | None = None, conn=None) -> dict:
+    """The access label of a document: tenant, groups, and the rule that set them.
+    A label set by hand on the document (label_overrides, from the Data or Build tab) wins over
+    labels.yml; pass `conn` to look it up, or `rules["_overrides"]` when labelling many at once."""
     rules = rules or _load("labels.yml")
+    overrides = rules.get("_overrides")
+    if overrides is None and conn is not None:
+        row = conn.execute("SELECT tenant, groups, note FROM label_overrides WHERE slug=%s", (slug,)).fetchone()
+        overrides = {slug: row} if row else {}
+    if overrides and slug in overrides:
+        t, g, note = overrides[slug]
+        return {"tenant": t, "groups": list(g), "rule": f"set by hand{': ' + note if note else ''}"}
     for r in rules.get("rules", []):
         if fnmatch.fnmatch(slug, r["match"]):
             return {"tenant": r.get("tenant", rules["default"]["tenant"]), "groups": list(r["groups"]),
@@ -110,6 +119,14 @@ def init_access(conn) -> None:
         CREATE POLICY persona_read ON documents FOR SELECT TO {READER_ROLE} USING ({_POLICY});
         CREATE POLICY persona_read ON chunks FOR SELECT TO {READER_ROLE} USING ({_POLICY});
 
+        CREATE TABLE IF NOT EXISTS label_overrides (   -- labels set by hand; they win over labels.yml
+            slug TEXT PRIMARY KEY,
+            tenant TEXT NOT NULL,
+            groups TEXT[] NOT NULL,
+            note TEXT,
+            set_at TIMESTAMPTZ DEFAULT now()
+        );
+
         CREATE TABLE IF NOT EXISTS audit_log (
             id SERIAL PRIMARY KEY,
             at TIMESTAMPTZ DEFAULT now(),
@@ -129,6 +146,8 @@ def init_access(conn) -> None:
 def apply_labels(conn) -> dict:
     """Set every document's label from labels.yml, then copy labels onto its chunks."""
     rules = _load("labels.yml")
+    rules["_overrides"] = {r[0]: (r[1], r[2], r[3]) for r in conn.execute(
+        "SELECT slug, tenant, groups, note FROM label_overrides").fetchall()}
     changed = 0
     for doc_id, slug, tenant, groups in conn.execute(
             "SELECT id, slug, tenant, access_groups FROM documents").fetchall():
@@ -141,7 +160,66 @@ def apply_labels(conn) -> dict:
         """UPDATE chunks c SET tenant = d.tenant, access_groups = d.access_groups
            FROM documents d WHERE d.id = c.doc_id
              AND (c.tenant IS DISTINCT FROM d.tenant OR c.access_groups IS DISTINCT FROM d.access_groups)""").rowcount
+    conn.execute("""UPDATE summaries s SET tenant = d.tenant, access_groups = d.access_groups
+                    FROM documents d WHERE d.id = s.doc_id
+                      AND (s.tenant IS DISTINCT FROM d.tenant OR s.access_groups IS DISTINCT FROM d.access_groups)""")
     return {"documents_relabelled": changed, "chunks_synced": synced}
+
+
+def known_scopes() -> dict:
+    """The tenants and access groups a label may use: every one a persona holds or labels.yml names."""
+    tenants, groups = set(), set()
+    for p in personas().values():
+        if p.tenant:
+            tenants.add(p.tenant)
+        groups.update(p.groups)
+    rules = _load("labels.yml")
+    tenants.add(rules["default"]["tenant"])
+    groups.update(rules["default"]["groups"])
+    for r in rules.get("rules", []):
+        if r.get("tenant"):
+            tenants.add(r["tenant"])
+        groups.update(r["groups"])
+    return {"tenants": sorted(tenants), "groups": sorted(groups)}
+
+
+def set_label(conn, slug: str, tenant: str | None, groups: list[str] | None, note: str | None = None) -> dict:
+    """Set a document's access label by hand (tenant and groups), or with tenant None clear the hand-set
+    label so labels.yml decides again. The document, its chunks in every index and its summaries change
+    in one transaction, and cached answers built from the document are dropped, so no reader keeps an
+    answer they could not get now."""
+    if tenant is not None:
+        scopes = known_scopes()
+        if tenant not in scopes["tenants"]:
+            raise ValueError(f"unknown tenant {tenant!r}; choose from {scopes['tenants']}")
+        groups = sorted(set(groups or []))
+        if not groups:
+            raise ValueError("choose at least one group; a document no group may read is invisible to everyone")
+        bad = [g for g in groups if g not in scopes["groups"]]
+        if bad:
+            raise ValueError(f"unknown group {bad[0]!r}; choose from {scopes['groups']}")
+    with conn.transaction():
+        doc = conn.execute("SELECT id FROM documents WHERE slug=%s", (slug,)).fetchone()
+        if not doc:
+            raise LookupError(f"no document {slug!r}")
+        if tenant is None:
+            conn.execute("DELETE FROM label_overrides WHERE slug=%s", (slug,))
+        else:
+            conn.execute("""INSERT INTO label_overrides (slug, tenant, groups, note) VALUES (%s, %s, %s, %s)
+                            ON CONFLICT (slug) DO UPDATE SET tenant=EXCLUDED.tenant, groups=EXCLUDED.groups,
+                                                             note=EXCLUDED.note, set_at=now()""",
+                         (slug, tenant, groups, note))
+        lab = label_for(slug, conn=conn)
+        conn.execute("UPDATE documents SET tenant=%s, access_groups=%s, access_rule=%s WHERE id=%s",
+                     (lab["tenant"], lab["groups"], lab["rule"], doc[0]))
+        chunks = conn.execute("UPDATE chunks SET tenant=%s, access_groups=%s WHERE doc_id=%s",
+                              (lab["tenant"], lab["groups"], doc[0])).rowcount
+        conn.execute("UPDATE summaries SET tenant=%s, access_groups=%s WHERE doc_id=%s",
+                     (lab["tenant"], lab["groups"], doc[0]))
+        cached = conn.execute("DELETE FROM answer_cache WHERE %s = ANY(doc_slugs)", (slug,)).rowcount
+    readers = [p.name for p in personas().values()
+               if p.tenant and p.tenant == lab["tenant"] and set(p.groups) & set(lab["groups"])]
+    return {**lab, "slug": slug, "chunks_updated": chunks, "cached_answers_dropped": cached, "readers": readers}
 
 
 # ---------------------------------------------------------------- enforcement

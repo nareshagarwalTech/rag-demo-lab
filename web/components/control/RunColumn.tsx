@@ -29,13 +29,22 @@ export function PipelineStrip({ stages, state, focus, explain, costs }: {
   costs?: RunCosts | null;
 }) {
   const cost = new Map((costs?.stages || []).map((c) => [c.stage, c]));
+  const counts = stages.reduce<Record<string, number>>((a, s) => {
+    const k = (state[s.stage] || { status: "idle" }).status; a[k] = (a[k] || 0) + 1; return a;
+  }, {});
   return (
+    <div className="col" style={{ gap: 4 }}>
     <div className="pipe">
       {stages.map((s) => {
         const st = state[s.stage] || { status: "idle" };
+        const c = cost.get(s.stage);
+        const tip = [`${s.title}: ${s.about}`, `Status: ${STATUS_WORDS[st.status]}`,
+          st.detail ? `This run: ${st.detail}` : "", st.ms !== undefined ? `Time: ${fmtMs(st.ms)}` : "",
+          c ? `Cost: ${fmtCost(c.total_usd)} (Claude ${fmtCost(c.claude_usd)}, compute ${fmtCost(c.compute_usd)})` : ""]
+          .filter(Boolean).join("\n");
         return (
           <div key={s.stage} className={`pipe-stage ${st.status} ${focus.includes(s.stage) ? "focus" : ""}`}
-            title={s.about}>
+            title={tip}>
             <div className="row" style={{ gap: 6 }}>
               <span className="pipe-dot" />
               <span className="name grow ellipsis">{s.title}</span>
@@ -51,8 +60,24 @@ export function PipelineStrip({ stages, state, focus, explain, costs }: {
         );
       })}
     </div>
+    <div className="pipe-legend tiny muted">
+      <span>Each box is one step of the query pipeline, left to right; hover a box for what it did.</span>
+      <span><span className="pipe-dot done" /> ran{counts.done ? ` (${counts.done})` : ""}</span>
+      <span><span className="pipe-dot skipped" /> skipped: off in the settings, or not needed{counts.skipped ? ` (${counts.skipped})` : ""}</span>
+      <span><span className="pipe-dot running" /> running</span>
+      <span><span className="pipe-dot blocked" /> stopped the request here</span>
+      <span><span className="pipe-dot" /> not reached yet</span>
+      <span>Under each name: time, cost, and what it did.</span>
+    </div>
+    </div>
   );
 }
+
+const STATUS_WORDS: Record<string, string> = {
+  idle: "not reached yet", running: "running now", done: "ran",
+  skipped: "skipped: its setting is off, or it wasn't needed (for example after a cache hit)",
+  blocked: "stopped the request here (refused, blocked or no identity)",
+};
 
 export default function RunColumn({ run, stages, focus, explain, selected, onSelect, settings }: {
   run: Run;
