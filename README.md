@@ -114,6 +114,12 @@ answer and its cost per stage.
   choice means, with the selected one highlighted; the selected choice is also explained under its
   dropdown. The "when" and per-choice text live in `data/concepts/option_guide.yml`, and `GET /stages`
   merges them into each option (`when`, and `note` on each choice).
+- **Production view of every setting:** each setting also says how it behaves *in production*, a
+  *scenario* for when to use it, the *benefit* you get and the *cost* you pay (money, latency,
+  complexity or risk), with numbers measured in this lab where there are any. It is in the ⓘ tooltip,
+  and inline under every setting when "Explain" is on (Build settings and the Control room drawer).
+  The text lives in `data/concepts/option_tradeoffs.yml`; `GET /stages` adds it to each option as
+  `production`, `scenario`, `benefit` and `cost`.
 - **Who may read a document:** before uploading, choose the company and groups (or a preset such as
   "HR only"); the dropzone shows which personas will be able to read it. For an existing document,
   click its access button in the list (or open it on the Data tab) to change its label. The preview

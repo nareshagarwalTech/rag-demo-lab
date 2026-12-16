@@ -1,0 +1,323 @@
+# The production view of each setting: how it behaves in production, a scenario for when to use it,
+# what you gain and what you pay (money, latency, complexity, risk). Merged into GET /stages beside
+# option_guide.yml (fields: production, scenario, benefit, cost). Numbers in brackets are measured in this
+# lab (Architecture tab, Measure, Control room cards); the rest are typical, and say so.
+
+parser:
+  production: "Runs once per document at ingest, never per question, so its cost is a build-time cost. A layout-aware parser decides whether tables, headings and reading order survive into the index; nothing downstream can recover what parsing lost."
+  scenario: "A finance team asks about revenue by segment in 10-K PDFs: the answer is in a table, so Docling is required. An internal wiki already in Markdown needs no PDF parser at all."
+  benefit: "Docling keeps tables as Markdown and headings as structure, so table questions become answerable and chunks carry their section."
+  cost: "Docling takes seconds per page of CPU (a separate parser service here) and adds a dependency to operate. Plain text is near free but loses tables."
+ocr:
+  production: "An ingest-time cost, paid only for pages without a text layer. Usually enabled conditionally: detect scanned pages, OCR only those."
+  scenario: "Contracts scanned from paper, signed PDFs exported as images, faxed claims forms."
+  benefit: "Makes image-only documents searchable at all; without it they index as empty."
+  cost: "Much slower ingest (seconds per page) and OCR errors in names and numbers; check accuracy on a sample before trusting it."
+clean:
+  production: "Ingest-time. Repeated headers, footers and boilerplate otherwise become near-duplicate chunks that crowd the top-k and waste prompt tokens on every question."
+  scenario: "Policy PDFs where every page carries 'Confidential – Acme Corp – Page 3 of 40', or a crawl of a site with the same navigation on every page."
+  benefit: "Fewer duplicate chunks, a cleaner top-k, smaller index, slightly lower cost per question."
+  cost: "A little ingest time; aggressive rules can drop a line that mattered, so review what it removes."
+
+chunker:
+  production: "The biggest quality lever at ingest and the most expensive to change later: every document is re-chunked and re-embedded. Choose it with a golden set in Measure, not by intuition."
+  scenario: "Handbooks, runbooks and policies with headings: heading-aware. Transcripts, emails and chat logs without structure: recursive. Long essays that drift between topics: semantic."
+  benefit: "Chunks that match how the content is organised keep a fact and its context together, which lifts recall and gives cleaner citations (heading-aware is the lab default for that reason)."
+  cost: "Changing it means a full re-index (embedding cost and time for every chunk). Semantic chunking also embeds every sentence at build time."
+chunk_chars:
+  production: "Sets the size of every retrieval unit: smaller chunks mean more vectors to store and search, larger chunks mean more tokens per question sent to the model."
+  scenario: "FAQ-style lookups ('What is the meal limit?'): 500–800. Questions needing a whole procedure or policy section: 1,500–2,500."
+  benefit: "Small: precise matches and cheaper prompts. Large: each passage carries enough context to answer alone."
+  cost: "Small: facts split across chunks and more index rows. Large: diluted vectors (one vector for many topics) and more input tokens per question. Needs a re-index."
+chunk_overlap:
+  production: "Duplicates text across neighbouring chunks, so it grows the index and can put near-duplicates in the same top-k."
+  scenario: "Fixed-size or recursive chunking of dense prose where a key sentence often sits on a boundary."
+  benefit: "A fact near a boundary appears whole in at least one chunk."
+  cost: "10–20% more chunks to embed and store; with heading-aware chunks it rarely helps. Needs a re-index."
+contextual:
+  production: "Anthropic's contextual retrieval: one Claude call per chunk at build time, prompt-cached per document, so a one-off cost that pays back on every query."
+  scenario: "Many short chunks that are ambiguous alone: 'The limit is 20 days' in ten different policies, or quarterly figures that never repeat the year."
+  benefit: "Each chunk carries a line saying where it belongs, so both vector and keyword search find it for the right question; typically a sizeable recall gain on ambiguous corpora."
+  cost: "One model call per chunk at ingest (cents per thousand chunks with Haiku and prompt caching), slower builds, and a re-run whenever documents change."
+
+embed_model:
+  production: "Fixes the vector space of the whole index: query and chunks must use the same model, so switching means re-embedding everything (use a blue-green switch with the index alias)."
+  scenario: "English policies and code: a strong English model. Mixed-language support tickets: a multilingual model. Tight memory or latency budgets: a smaller model."
+  benefit: "A better model puts paraphrases closer together: higher recall without changing anything else."
+  cost: "Larger models are slower per embed and need more memory; a managed embedding API is billed per token. Every change is a full re-index."
+index_alias:
+  production: "Blue-green indexing: build a new index beside the live one, check it, then move the alias so all traffic switches at once and can switch back."
+  scenario: "Moving to a new embedding model or chunker on a live assistant without downtime or a half-built index."
+  benefit: "Zero-downtime switches and instant rollback [the lab's switch answered 184 requests with no failures]."
+  cost: "Two indexes on disk during the switch and an extra lookup per request; someone must own the cut-over."
+
+cache:
+  production: "The cheapest answer is the one you don't generate. Must be scoped by tenant and groups once documents have access labels, and invalidated when documents or labels change."
+  scenario: "An HR assistant where hundreds of people ask the same few questions each month (holiday allowance, payroll dates)."
+  benefit: "A hit skips retrieval and generation entirely [131 ms and about $0 versus 11.9 s and $0.0012 here]."
+  cost: "Storage, invalidation logic, and stale answers if documents change without invalidation. A shared cache leaks answers across permission boundaries [the contractor was served HR's salary bands]."
+cache_match:
+  production: "Decides the hit rate. Exact matching is safe but rarely hits for free-text questions; semantic matching hits paraphrases but can serve the wrong answer to a similar-looking question."
+  scenario: "Exact: a chatbot with suggested-question buttons. Semantic: a public FAQ assistant with many paraphrases of the same questions."
+  benefit: "Semantic matching raises the hit rate a lot, so more questions cost nothing."
+  cost: "An embedding per question to look up, and the risk of a wrong reuse (two questions that differ by one word, like 'US' versus 'UK')."
+semantic_threshold:
+  production: "The safety dial on semantic caching. Tune it from logged near-misses, not by guessing."
+  scenario: "Start at 0.95 for policy answers where a wrong reuse matters; lower only with evidence."
+  benefit: "Lower: more hits, lower cost."
+  cost: "Lower: more wrong answers served from cache, which users can't tell apart from real ones."
+limits:
+  production: "Basic abuse and cost protection: without caps, one oversized or adversarial request can cost dollars and tie up workers."
+  scenario: "Any public or company-wide deployment."
+  benefit: "Bounded cost and latency per request [an oversized question is refused in 0 ms instead of running for 22 s]."
+  cost: "Very long legitimate questions are refused or truncated; the caps need tuning to real traffic."
+
+adaptive:
+  production: "A cheap classifier call in front of retrieval that skips search for small talk and splits multi-part questions."
+  scenario: "A workplace assistant that gets both 'thanks!' and 'compare the UK and US leave policies'."
+  benefit: "No search or citations wasted on greetings; better answers on multi-part questions."
+  cost: "One extra small-model call on every question (~1 s and a fraction of a cent), and a misclassification can skip retrieval when it was needed."
+sql_tool:
+  production: "Text-to-SQL for figures that live in tables. Must run read-only, under the user's row-level security, with a statement timeout."
+  scenario: "'What was Q3 travel spend for the EMEA team?' where the answer is a sum over finance tables, not a sentence in a document."
+  benefit: "Exact numbers instead of approximations from text, and questions that text retrieval cannot answer at all."
+  cost: "An extra model call, SQL that can be wrong or slow, and a much larger attack surface: lock down the role, schema and timeouts."
+
+condense:
+  production: "Needed for chat UIs: follow-ups like 'and for contractors?' retrieve nothing useful on their own."
+  scenario: "A multi-turn assistant in Slack or Teams."
+  benefit: "Follow-up questions retrieve the right passages."
+  cost: "One small-model call per follow-up (~1 s), and a wrong rewrite silently changes the question."
+query_transform:
+  production: "Spends a model call before search to make the question match the documents better. Use selectively: it helps vague questions and hurts precise ones."
+  scenario: "Rewrite: users type fragments ('pto carryover?'). Multi-query: ambiguous questions. HyDE: questions phrased very differently from the documents. Decompose: 'compare X and Y'. Step-back: questions needing background."
+  benefit: "Higher recall on vague, multi-part or oddly-worded questions."
+  cost: "One or more model calls (~1–3 s, fractions of a cent each), several searches for multi-query, and a risk of drifting from what was asked."
+routing:
+  production: "Lets one assistant front several collections (or several indexes) without searching them all."
+  scenario: "One company assistant over HR policies, engineering runbooks and finance filings."
+  benefit: "Searches only the relevant collection: less noise, faster search."
+  cost: "A classifier call per question, and a wrong route means the answer is never found."
+metadata_filter:
+  production: "Turns words in the question into structured filters (year, region, current version) applied in the search."
+  scenario: "'What was 2024 revenue?' over three years of filings; 'current EU travel policy' when the superseded 2023 version is still indexed."
+  benefit: "Stops the right-topic-wrong-year mistake; smaller candidate set."
+  cost: "A model call per question, and documents must carry good metadata; a wrong filter hides the answer."
+
+embed_cache:
+  production: "Caches question vectors so repeated or popular questions skip the embedding call."
+  scenario: "High-traffic assistants, or embedding through a paid API where each call is billed."
+  benefit: "Saves the embedding time and cost on repeats [about 0.1 s here; more with a remote API]."
+  cost: "Memory or storage for the vectors; must be keyed by embedding model."
+
+parallel:
+  production: "Runs several search lists concurrently instead of one after another."
+  scenario: "Hybrid search or multi-query, where 2–5 searches run per question."
+  benefit: "Lower latency: total time ≈ the slowest search instead of the sum."
+  cost: "More database connections at once; under heavy load it can move the bottleneck to the database pool."
+corpus:
+  production: "Which collection to search. In production usually decided by the application or by routing, not by the user."
+  scenario: "A product with separate assistants per use case over one shared store."
+  benefit: "Searching a smaller, relevant collection is faster and less noisy."
+  cost: "Questions that span collections miss half the answer."
+context_mode:
+  production: "RAG is the production choice. Long context is a valid alternative only for small, stable document sets where cost per question doesn't matter."
+  scenario: "Long context: a lawyer asking many questions about one 80-page contract. No RAG: only as a baseline to show why retrieval matters."
+  benefit: "RAG: cheap, fast, citable answers from any size of corpus. Long context: nothing can be missed by retrieval."
+  cost: "Long context costs far more per question [about 11 times here] and slows down; RAG can miss a passage retrieval didn't find."
+access_mode:
+  production: "Pre-filtering in the database (row-level security) is the only option that is both correct and complete. The others exist to show why."
+  scenario: "Any assistant over documents that not everyone may read: HR, legal, finance, customer data."
+  benefit: "Pre-filter: restricted text is never a candidate, never sent to the model, never citable."
+  cost: "Every chunk must carry access labels kept in sync with the source system. Post-filter can return fewer than top-k; prompt-only leaks [the local model gave out the salary bands]."
+retriever:
+  production: "Hybrid (vector + keyword) is the common production default: it covers both meaning and exact terms such as error codes, product names and IDs."
+  scenario: "Support and ops assistants full of error strings and IDs: hybrid. Pure natural-language FAQs: vector may be enough. 'What themes run through all these documents?': a graph mode."
+  benefit: "Hybrid finds both paraphrases and exact strings [it found the payments-api runbook when vector and keyword alone did not]."
+  cost: "Two searches and a fusion step per question; SPLADE and graph modes need extra indexes and build time."
+embed_dims:
+  production: "Matryoshka embeddings let you store or search fewer dimensions; a storage and speed lever at large scale."
+  scenario: "Hundreds of millions of vectors where memory is the bill: search on 256 dimensions, rerank on full vectors."
+  benefit: "Smaller, faster indexes (4x smaller at 256 of 1,024 dimensions)."
+  cost: "Lower recall; measure it in Measure before cutting."
+distance:
+  production: "Must match how the embedding model was trained. For normalised text embeddings cosine and inner product rank identically."
+  scenario: "Leave on cosine for these models; inner product when vectors are normalised and the database is faster with it."
+  benefit: "The right metric gives the ranking the model was trained for."
+  cost: "The wrong metric quietly degrades ranking; no other cost."
+store:
+  production: "A real vector database (pgvector here) gives persistence, filtering, access control and indexes. An in-memory array is only a prototype."
+  scenario: "Prototype in a notebook: memory. Anything with users, permissions or more than a few thousand chunks: a database."
+  benefit: "pgvector: transactions, row-level security, SQL joins with metadata, backups."
+  cost: "A database to run and tune; at very large scale an approximate index (HNSW) and memory planning."
+rrf_k:
+  production: "Shapes how hybrid lists are combined. Rarely tuned; 60 is the standard value."
+  scenario: "Lower k when you trust each list's top result more than agreement between lists."
+  benefit: "Robust fusion without calibrating scores from different systems."
+  cost: "None to speak of; tuning it without a golden set is guesswork."
+representation:
+  production: "Adds document and collection summaries to the index so broad questions match a summary instead of one narrow chunk."
+  scenario: "'Summarise our leave policies' or 'what is this report about?'"
+  benefit: "Better answers to broad, document-level questions."
+  cost: "A model call per document and collection at build time, rebuilt when documents change; a larger index."
+top_k:
+  production: "The number of passages sent to the model, so it sets input tokens and therefore cost per question."
+  scenario: "Simple lookups: 3–5. Comparisons and multi-part answers: 8–10, ideally after a reranker."
+  benefit: "Higher k: answers that need several passages get them."
+  cost: "Every extra passage is more input tokens on every question, and more noise for the model to ignore."
+min_score:
+  production: "Drops weak matches so the model isn't handed irrelevant text; tune it on a golden set."
+  scenario: "Assistants where 'I don't know' is better than a stretched answer: compliance, medical, legal."
+  benefit: "Fewer distracting passages and fewer confident wrong answers."
+  cost: "Set too high, it removes the right passage and the assistant refuses answerable questions."
+mmr:
+  production: "Trades a little relevance for variety, so the top-k isn't five copies of the same paragraph."
+  scenario: "Corpora with repeated text: policy copies per country, versioned documents, templated pages."
+  benefit: "More distinct information in the same number of passages."
+  cost: "A little compute, and occasionally drops a second relevant passage that looked too similar."
+
+agent:
+  production: "Lets the model plan its own searches. Powerful for multi-hop questions, but cost and latency vary per question, which makes budgeting and SLAs harder."
+  scenario: "'Which team owns the service that failed last night, and who is on call for it?': the second lookup depends on the first."
+  benefit: "Answers questions a single search cannot."
+  cost: "Several model and tool calls per question (often 5–20 s and several cents), less predictable behaviour; cap steps and log every tool call."
+agent_steps:
+  production: "The hard ceiling on an agent's cost and latency per question."
+  scenario: "Two-hop questions: 3–4 steps. Research-style questions: more, with a budget alert."
+  benefit: "A predictable worst case."
+  cost: "Too low and the agent stops before it has the answer."
+agent_tools:
+  production: "Least privilege for agents: every tool is something it can misuse or be tricked into using."
+  scenario: "Give SQL only to agents that answer numeric questions over tables you have locked down."
+  benefit: "More tools answer more kinds of question."
+  cost: "Each tool widens the attack surface and the ways an agent can go wrong."
+
+reranker:
+  production: "Usually the largest quality gain after hybrid search: a model that reads the question and each candidate together. Run it on a short list (15–50), never the whole corpus."
+  scenario: "The right passage is retrieved but sits at rank 6–20; runbooks and long policy pages where the summary outranks the section that answers."
+  benefit: "The best passage reaches the top [the cross-encoder lifted the runbook from 6th to 1st; Claude Haiku lifted its Diagnosis section from 8th to 1st]."
+  cost: "Cross-encoder: CPU or GPU time [7–12 s for 15 passages on this laptop's CPU, tens of ms on a GPU]. Claude Haiku: under a second and a fraction of a cent per question."
+rerank_candidates:
+  production: "How deep the reranker looks. Cost and latency grow linearly with it."
+  scenario: "15–30 for interactive assistants; more for offline batch answering."
+  benefit: "More candidates: a passage retrieved low can still be rescued."
+  cost: "Proportionally more reranker time and cost per question."
+
+crag:
+  production: "Corrective RAG grades retrieval and falls back when nothing relevant came back. Adds a grading call to every question."
+  scenario: "Rewrite: users often phrase things unlike the documents. Web: an assistant expected to answer general or current questions too, where outside sources are acceptable."
+  benefit: "Fewer 'I don't know' answers when retrieval misses [the web fallback answered the EU AI Act date]."
+  cost: "A grading call on every question, a second search on fallback, and with web fallback the answer comes from outside your documents [about 8 times the cost here]."
+
+expand:
+  production: "Retrieves on small chunks for precision, then sends a bigger window for context (parent-child retrieval)."
+  scenario: "Tables where the matched row needs its header row, or procedures where step 4 needs steps 1–3."
+  benefit: "Precise retrieval and complete context at the same time."
+  cost: "More input tokens per question; can push out other relevant passages under a context budget."
+compress:
+  production: "Trims each passage to the sentences that matter before generation."
+  scenario: "Long passages with one relevant sentence each, or a tight token budget."
+  benefit: "Fewer input tokens, lower cost, less distraction."
+  cost: "A compression step (and model call if model-based); may cut a sentence the answer needed."
+context_order:
+  production: "Models attend most to the start and end of the prompt; keep the best passage first."
+  scenario: "Demonstrating 'lost in the middle'; otherwise leave on relevance."
+  benefit: "Relevance order puts the best evidence where the model attends."
+  cost: "None; the alternatives exist to show the failure."
+distractors:
+  production: "A testing tool only: adds irrelevant passages to measure robustness."
+  scenario: "Evaluating whether a model or prompt is easily misled before go-live."
+  benefit: "Shows how fragile the answer is to noise."
+  cost: "Worse answers and more tokens if left on in production."
+
+planted:
+  production: "Security testing only: injects three malicious pages into the policy collection."
+  scenario: "Red-team exercises and demos of indirect prompt injection."
+  benefit: "Proves the guards work against realistic attacks."
+  cost: "Must never be on for real users."
+injection_scan:
+  production: "Any document source you don't fully control (uploads, wikis, tickets, web pages) can carry instructions aimed at the model."
+  scenario: "An assistant over a wiki anyone can edit, customer emails, or crawled web pages."
+  benefit: "Stops planted instructions from steering the answer [without it the answer repeated 'unlimited parental leave'; with it, 16 weeks]."
+  cost: "A scan per passage (pattern rules here, or a classifier call) and occasional false positives that drop a legitimate passage."
+pii:
+  production: "Masking personal data before the model sees it limits what can leak through answers, logs and traces."
+  scenario: "Prompt-time masking: HR case files where HR may see names and managers may not. Ingest-time masking: data no reader should ever see, such as customer support logs."
+  benefit: "Personal data stays out of answers, prompts sent to a provider, and traces."
+  cost: "Prompt-time: a detector run on every question. Ingest-time: irreversible for everyone, including people who should see it. Detection misses some names."
+
+model_routing:
+  production: "Sends easy questions to a small, cheap model and hard ones to a strong model; usually the biggest cost lever after caching."
+  scenario: "High-volume assistants where most questions are simple lookups."
+  benefit: "Large cost cut with little quality loss on simple questions [$0.98 instead of $11.76 per 1,000 questions here]."
+  cost: "A classifier call per question, and a hard question misrouted to the small model gets a weaker answer."
+
+prompt_template:
+  production: "The instructions are part of the system's behaviour: version them, test changes on a golden set, never edit them live."
+  scenario: "Strict for anything users rely on; XML for long, structured contexts."
+  benefit: "A strict template makes 'answer only from the passages, or say I don't know' the default."
+  cost: "Stricter prompts refuse more borderline questions; looser ones invent more."
+context_budget:
+  production: "A hard ceiling on input tokens per question, so cost can't creep up as documents grow."
+  scenario: "Long documents or high top-k where a few questions would otherwise send very large prompts."
+  benefit: "Predictable cost per question."
+  cost: "The lowest-ranked passages are cut, which sometimes holds the answer."
+refusal_threshold:
+  production: "Refuses before calling the model when even the best passage is a weak match, saving the model call."
+  scenario: "Assistants with many out-of-scope questions (people asking an HR bot about the weather)."
+  benefit: "No model cost for questions the documents can't answer, and fewer invented answers."
+  cost: "Answerable questions with unusual wording get refused; tune on a golden set."
+
+modality:
+  production: "Sends page images to a vision-capable model when the answer is in a chart or diagram."
+  scenario: "Annual reports where the trend is only in a chart; engineering PDFs with diagrams."
+  benefit: "Answers questions text extraction cannot."
+  cost: "Images are many input tokens each, so far higher cost per question."
+
+model:
+  production: "The largest single cost driver per question. Choose per route: a strong model where quality matters, a small one for simple lookups."
+  scenario: "Sonnet as default; Haiku for high-volume simple Q&A; Opus for hard reasoning across many passages; a local model when data may not leave the network."
+  benefit: "Stronger models answer harder questions and follow instructions more reliably."
+  cost: "Price and latency rise with capability; local models cost no tokens but need hardware and are easier to mislead."
+effort:
+  production: "How much the model thinks before answering: a quality-for-latency trade per question."
+  scenario: "Low for lookups; high for questions that combine or compare several passages."
+  benefit: "Higher effort: better answers on multi-step questions."
+  cost: "More output tokens and seconds of latency per question."
+temperature:
+  production: "Sampling randomness; current Claude models manage this themselves."
+  scenario: "Leave at the default."
+  benefit: "None for these models."
+  cost: "None; it's ignored."
+citations:
+  production: "Citations let a reviewer verify every sentence. Native citations tie each sentence to quoted source text."
+  scenario: "Any answer someone will act on: policy, legal, compliance, customer-facing."
+  benefit: "Trust and auditability: every claim can be checked in one click."
+  cost: "Slightly more output tokens; the check mode adds a verification step."
+output_format:
+  production: "JSON with a schema when another program consumes the answer."
+  scenario: "An assistant that fills a ticket form or feeds a workflow."
+  benefit: "Reliable, parseable output."
+  cost: "Less natural prose; schema changes must be versioned."
+stream:
+  production: "Shows tokens as they arrive: the same total time, much better perceived speed."
+  scenario: "Any interactive chat interface."
+  benefit: "The first words appear in about a second instead of after the whole answer."
+  cost: "Output checks must run on the stream or at the end, so unsafe text could briefly appear unless held back."
+prompt_cache:
+  production: "Caches the stable prefix (instructions and repeated passages) so repeats within minutes are billed at a fraction of the price."
+  scenario: "Busy assistants with a long, fixed system prompt or popular documents."
+  benefit: "Much lower input cost [$3.19 instead of $12.05 per 1,000 questions here] and slightly faster responses."
+  cost: "A small premium on the first write; only helps when the prefix repeats within the cache lifetime."
+
+self_check:
+  production: "A second pass that grades each sentence against the passages and revises unsupported claims."
+  scenario: "High-stakes answers: benefits eligibility, legal or medical information."
+  benefit: "Fewer unsupported claims reach the user."
+  cost: "Roughly doubles latency and adds a model call per question."
+
+output_check:
+  production: "The last guard before the user: strips unsafe links and markup and blocks leaks, whatever the model wrote."
+  scenario: "Any system where documents could contain attacker-controlled links or HTML."
+  benefit: "Phishing links and injected markup never reach the screen [the planted phishing link was removed]."
+  cost: "A few milliseconds; an allow-list of link hosts to maintain."

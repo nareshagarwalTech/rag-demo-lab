@@ -1,6 +1,7 @@
 "use client";
 import type { ReactNode } from "react";
 import type { OptionSchema, RunSettings, StageSchema } from "@/lib/types";
+import { OptionExplain, OptionTip } from "../InfoTip";
 
 /** Every option of every stage, built only from what each stage declares (GET /stages).
  *  Options the current card focuses on sit on top; changed options are marked. */
@@ -54,13 +55,15 @@ export default function OptionsDrawer({ stages, settings, base, focus, explain, 
           </div>
           {explain && <div className="tiny muted">{s.about}</div>}
           {s.options.map((o) => (
-            <label key={o.key} className={`field ${changed(o) ? "changed" : ""}`} title={o.help}>
+            <label key={o.key} className={`field ${changed(o) ? "changed" : ""}`}>
               <span className="row" style={{ gap: 6 }}>
                 <span className="grow">{o.label}</span>
                 {o.rebuilds_index && <span className="tiny faint" title="Changing this needs a new index">index</span>}
+                <OptionTip o={o} value={settings[o.key]} />
               </span>
               {control(o)}
               {explain && <span className="tiny muted">{o.help}</span>}
+              {explain && <OptionExplain o={o} />}
               {o.phase && <span className="tiny faint">{o.phase}</span>}
             </label>
           ))}

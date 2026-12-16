@@ -398,12 +398,16 @@ def ask_stream(req: AskRequest):
 def stages():
     """Every pipeline stage with the settings it declares; the options drawer is built from this."""
     guide = yaml.safe_load((Path(SETTINGS.corpus_dir).parent / "concepts" / "option_guide.yml").read_text()) or {}
+    tradeoffs = yaml.safe_load((Path(SETTINGS.corpus_dir).parent / "concepts" / "option_tradeoffs.yml").read_text()) or {}
     out = stage_schemas(_dynamic_choices())
     for s in out:
         for o in s["options"]:
             g = guide.get(o["key"]) or {}
             if g.get("when"):
                 o["when"] = g["when"]
+            for f in ("production", "scenario", "benefit", "cost"):
+                if (tradeoffs.get(o["key"]) or {}).get(f):
+                    o[f] = tradeoffs[o["key"]][f]
             notes = {str(k): v for k, v in (g.get("choices") or {}).items()}
             for c in o.get("choices") or []:
                 if str(c["value"]) in notes:

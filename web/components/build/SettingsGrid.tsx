@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import type { OptionSchema, RunSettings, StageSchema } from "@/lib/types";
-import { OptionTip } from "../InfoTip";
+import { OptionExplain, OptionTip } from "../InfoTip";
 
 /** Every setting, one collapsible card per pipeline step, laid out side by side in two groups:
  *  ingest (runs when the index is built) and query (runs on every question). */
@@ -10,6 +10,7 @@ export default function SettingsGrid({ stages, settings, base, onChange }: {
 }) {
   const withOptions = stages.filter((s) => s.options.length);
   const [open, setOpen] = useState<Set<string>>(() => new Set(["chunk", "embed", "retrieve", "rerank", "generate"]));
+  const [explain, setExplain] = useState(false);
   const changed = (o: OptionSchema) => String(settings[o.key]) !== String(base[o.key]);
   const toggle = (id: string) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
@@ -36,7 +37,7 @@ export default function SettingsGrid({ stages, settings, base, onChange }: {
       <div className="row" style={{ gap: 8 }}>
         <b>{title}</b><span className="small muted">{sub}</span>
       </div>
-      <div className="set-grid">
+      <div className={`set-grid ${explain ? "wide" : ""}`}>
         {list.map((s) => {
           const n = s.options.filter(changed).length;
           const isOpen = open.has(s.stage);
@@ -62,6 +63,7 @@ export default function SettingsGrid({ stages, settings, base, onChange }: {
                         </span>
                         {control(o)}
                         {cur?.note && <span className="tiny muted">{cur.note}</span>}
+                        {explain && <OptionExplain o={o} />}
                       </label>
                     );
                   })}
@@ -81,6 +83,9 @@ export default function SettingsGrid({ stages, settings, base, onChange }: {
       <div className="row wrap" style={{ gap: 8 }}>
         <span className="small muted grow">Click a step to open it. Hover <span className="infotip-i inline">i</span> for what a setting does,
           when to use it and what each choice means; the selected choice is explained under its dropdown.</span>
+        <label className="row small" style={{ gap: 5 }} title="Show, under every setting, its production impact, a scenario, the benefit and the cost">
+          <input type="checkbox" style={{ width: "auto" }} checked={explain} onChange={(e) => setExplain(e.target.checked)} />
+          Explain: production impact, scenario, benefit and cost</label>
         <button className="btn small ghost" onClick={() => setOpen(new Set(withOptions.map((s) => s.stage)))}>Expand all</button>
         <button className="btn small ghost" onClick={() => setOpen(new Set())}>Collapse all</button>
       </div>

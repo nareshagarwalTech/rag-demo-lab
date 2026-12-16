@@ -565,3 +565,17 @@ button.link:hover { text-decoration: underline; }
 .insp-nb.on { border-color: var(--a); background: var(--a-soft); }
 .insp-vrow { cursor: pointer; border-radius: 6px; padding: 2px 4px; } .insp-vrow:hover, .insp-vrow.on { background: var(--a-soft); }
 .good-text { color: var(--good); } .bad-text { color: var(--bad); }
+
+/* ---- production view of a setting */
+.infotip-body { max-height: 70vh; overflow: auto; }
+.infotip-body.wide { width: 460px; }
+.tip-k { min-width: 0; }
+.opt-explain { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; line-height: 1.45; color: var(--muted);
+  border-left: 2px solid var(--border); padding: 4px 0 4px 8px; margin-top: 2px; font-weight: 400; }
+.opt-explain b { color: var(--text); font-weight: 600; }
+.opt-tradeoff { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.opt-benefit, .opt-cost { display: flex; flex-direction: column; gap: 2px; border-radius: 6px; padding: 5px 7px; }
+.opt-benefit { background: var(--good-soft, rgba(30,140,70,0.08)); }
+.opt-cost { background: var(--bad-soft); }
+.opt-benefit b { color: var(--good); } .opt-cost b { color: var(--bad); }
+.set-grid.wide { grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); }

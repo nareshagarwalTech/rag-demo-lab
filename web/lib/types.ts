@@ -312,6 +312,7 @@ export type OptionSchema = {
   rebuilds_index?: boolean;
   phase?: string;
   when?: string; // when to use it (data/concepts/option_guide.yml)
+  production?: string; scenario?: string; benefit?: string; cost?: string; // data/concepts/option_tradeoffs.yml
 };
 
 export type StageSchema = {
