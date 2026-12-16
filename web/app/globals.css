@@ -540,3 +540,28 @@ button.link:hover { text-decoration: underline; }
 .pipe-legend .pipe-dot.running { background: var(--a); }
 .pipe-legend .pipe-dot.blocked { background: var(--bad); }
 .pipe-legend .pipe-dot.skipped { background: transparent; border: 1px solid var(--faint); opacity: 0.6; }
+
+/* ---- Under the hood */
+.insp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.insp-grid.three { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.2fr); }
+@media (max-width: 1100px) { .insp-grid, .insp-grid.three { grid-template-columns: 1fr; } }
+.insp-code { margin: 0; padding: 8px 10px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+  font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; }
+.insp-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.insp-table th { text-align: left; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--border); padding: 4px 6px; }
+.insp-table td { border-bottom: 1px solid var(--border); padding: 4px 6px; vertical-align: top; }
+.insp-table tr.on td { background: var(--a-soft); }
+.insp-long { font-size: 12px; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; display: block; }
+.dotted { border-bottom: 1px dotted var(--faint); cursor: help; }
+.vstrip { width: 100%; display: block; image-rendering: pixelated; border-radius: 4px; background: var(--panel-2); border: 1px solid var(--border); }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; margin-right: 3px; }
+.swatch.warm { background: rgb(217,119,6); } .swatch.cool { background: rgb(37,99,235); }
+.insp-hit { all: unset; box-sizing: border-box; display: flex; gap: 8px; align-items: flex-start; padding: 5px 6px; border-radius: 8px; cursor: pointer; width: 100%; }
+.insp-hit:hover { background: var(--panel-2); } .insp-hit.on { background: var(--a-soft); }
+.insp-bar { display: block; height: 4px; background: var(--panel-2); border-radius: 2px; margin-top: 3px; }
+.insp-bar > span { display: block; height: 4px; border-radius: 2px; }
+.insp-bar > span.vector { background: rgb(217,119,6); } .insp-bar > span.keyword { background: rgb(37,99,235); }
+.insp-nb { padding: 4px 6px; border-radius: 6px; border: 1px solid var(--border); }
+.insp-nb.on { border-color: var(--a); background: var(--a-soft); }
+.insp-vrow { cursor: pointer; border-radius: 6px; padding: 2px 4px; } .insp-vrow:hover, .insp-vrow.on { background: var(--a-soft); }
+.good-text { color: var(--good); } .bad-text { color: var(--bad); }

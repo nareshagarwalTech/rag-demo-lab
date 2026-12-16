@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, askStream, waitJob } from "@/lib/api";
 import { COLLECTIONS, collectionName } from "@/lib/collections";
 import type { Config, ControlResult, Doc, IndexStatus, Job, Persona, RunSettings, StageSchema, StreamEvent } from "@/lib/types";
@@ -7,29 +7,11 @@ import AccessEditor, { AccessExplainer, LabelPicker, loadScopes, readersOf } fro
 import InfoTip from "../InfoTip";
 import RunColumn, { type Run, type StageState } from "../control/RunColumn";
 import SettingsGrid from "./SettingsGrid";
+import Section from "../Section";
 
 const k = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.max(1, Math.round(n / 1000))}k`);
 const STEP_WORDS: Record<string, string> = { parse: "parsing", chunk: "chunking", embed: "embedding", "mask PII": "masking PII in", context: "adding context to" };
 type Scopes = Awaited<ReturnType<typeof loadScopes>>;
-
-/** One full-width step that collapses to a one-line summary. */
-function Section({ n, title, summary, open, onToggle, tip, children }: {
-  n: number; title: string; summary: ReactNode; open: boolean; onToggle: () => void; tip?: ReactNode; children: ReactNode;
-}) {
-  return (
-    <section className={`card build-sec ${open ? "open" : ""}`}>
-      <div className="build-sec-head" role="button" tabIndex={0} onClick={onToggle}
-        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onToggle(); } }}>
-        <span className="chev">{open ? "▾" : "▸"}</span>
-        <span className="step-num small-num">{n}</span>
-        <h3 style={{ margin: 0 }}>{title}</h3>
-        {tip && <span onClick={(e) => e.stopPropagation()}>{tip}</span>}
-        <span className="grow small muted ellipsis" style={{ marginLeft: 8 }}>{summary}</span>
-      </div>
-      {open && <div className="build-sec-body">{children}</div>}
-    </section>
-  );
-}
 
 /** Pick documents (or upload your own, with who may read them), choose every setting the pipeline
  *  declares, build the index over exactly those documents, then ask questions against it. */

@@ -688,3 +688,27 @@ export type Architecture = {
   layers: Record<string, ArchLayer>;
   compute: ComputeAssumptions;
 };
+
+/** POST /inspect: one question followed through storage, query, SQL and matching (api/app/inspect_view.py). */
+export type InspectHit = { id: number; rank: number; doc: string; title: string; heading: string | null; score: number;
+  preview: string; tenant: string; groups: string[]; matched?: string[] };
+export type InspectDim = { dim: number; q: number; c: number; product: number };
+export type Inspect = {
+  question: string; persona: Persona; index_key: string; embed_model: string;
+  chunker: { chunker: string; chunk_chars: number; chunk_overlap: number };
+  rrf_k: number; top_n: number; timings: { embed_ms: number; vector_ms: number; keyword_ms: number };
+  counts: { documents: number; chunks: number; readable: number };
+  query: { prefix: string; embedded_text: string; dims: number; norm: number; vector: number[];
+    words: { word: string; kind: string; lexemes: string[] | null }[]; tsquery_and: string; tsquery_or: string; lexemes: string[] };
+  sql: { session: string[]; policy: string | null; vector: string; keyword: string; plan: string[] };
+  vector_hits: InspectHit[]; keyword_hits: InspectHit[];
+  fusion: { id: number; rank: number; doc: string; title: string; heading: string | null; score: number;
+    parts: { list: string; rank: number; rrf: number }[] }[];
+  hidden: { id: number; rank: number; doc: string; title: string; heading: string | null; score: number;
+    tenant: string; groups: string[]; why: string }[];
+  stored: null | { id: number; slug: string; title: string; rule: string | null; chars: number; approx_tokens: number;
+    columns: { name: string; type: string; value: unknown }[]; lexeme_count: number; vector: number[]; norm: number;
+    neighbours: { ord: number; id: number; text: string }[]; cosine: number; top_dims: InspectDim[];
+    bottom_dims: InspectDim[]; positive_sum: number; negative_sum: number; products: number[] };
+  hit_vectors: { id: number; label: string; score: number; first: number[] }[];
+};

@@ -46,6 +46,7 @@ export const api = {
     if (label) { fd.append("tenant", label.tenant); fd.append("groups", label.groups.join(",")); }
     return req<Job>("/documents", { method: "POST", body: fd });
   },
+  inspect: (body: Record<string, unknown>) => post<import("./types").Inspect>("/inspect", body),
   accessScopes: () => req<{ tenants: string[]; groups: string[]; personas: Persona[] }>("/access/scopes"),
   setAccess: (slug: string, tenant: string, groups: string[]) =>
     put<AccessChange>(`/documents/${encodeURIComponent(slug)}/access`, { tenant, groups }),

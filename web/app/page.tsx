@@ -4,16 +4,18 @@ import ControlRoom from "@/components/control/ControlRoom";
 import ArchitectureTab from "@/components/architecture/ArchitectureTab";
 import OverviewTab from "@/components/overview/OverviewTab";
 import BuildTab from "@/components/build/BuildTab";
+import InspectTab from "@/components/inspect/InspectTab";
 import DocumentsTab from "@/components/DocumentsTab";
 import ExperimentTab from "@/components/experiment/ExperimentTab";
 import { api, PHOENIX } from "@/lib/api";
 import type { Doc, Options } from "@/lib/types";
 
-type Tab = "overview" | "build" | "control" | "architecture" | "experiment" | "documents";
+type Tab = "overview" | "build" | "inspect" | "control" | "architecture" | "experiment" | "documents";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "build", label: "Build" },
+  { id: "inspect", label: "Under the hood" },
   { id: "architecture", label: "Architecture" },
   { id: "control", label: "Control room" },
   { id: "experiment", label: "Measure" },
@@ -79,6 +81,7 @@ export default function Home() {
         <div hidden={tab !== "overview"}><OverviewTab onGo={(t) => setTab(t)} onOpenCard={openInControlRoom} /></div>
         <div hidden={tab !== "architecture"}><ArchitectureTab onOpenCard={openInControlRoom} /></div>
         <div hidden={tab !== "build"}><BuildTab docs={docs} reloadDocs={reloadDocs} /></div>
+        <div hidden={tab !== "inspect"}><InspectTab /></div>
         {tab === "experiment" && <ExperimentTab options={options} docs={docs} reloadDocs={reloadDocs} theme={theme} />}
         {tab === "documents" && <DocumentsTab docs={docs} reloadDocs={reloadDocs} options={options} theme={theme} />}
       </main>

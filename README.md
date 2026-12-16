@@ -152,6 +152,31 @@ did not exist, so the same question gives them a different answer, or "I don't k
 Checked: a file uploaded as "HR only" gave Employee "I don't know" (1 chunk hidden) and HR the answer;
 relabelled to all-staff, Employee got the answer; the label survived an API restart.
 
+### Under the hood
+
+One question followed through what is stored, what is sent to Postgres and how each passage is scored.
+`POST /inspect` (`api/app/inspect_view.py`) runs the same SQL as the retriever, under the same
+row-level security, and returns every intermediate value. No Claude calls, so it costs nothing.
+
+1. **What gets stored:** the actual `chunks` row (every column, with a note on what each is for), its
+   1,024-number embedding drawn as a strip (warm positive, cool negative), its full-text lexemes, and
+   its neighbouring chunks by `ord`. Click any result below to show that chunk's row instead.
+2. **The question becomes a query:** the exact text sent to the embedding model (Qwen3-Embedding takes
+   an instruction on the question side only) and the question's vector; then Postgres's parser word by
+   word (`ts_debug`): stop words dropped, the rest stemmed ("employees" → `employe`), and the tsquery.
+3. **What is sent to Postgres:** `SET LOCAL ROLE lab_reader` and the persona's claims, the row-level
+   security policy, the vector and keyword SQL with their parameters, and the `EXPLAIN` plan. The plan
+   shows an exact scan: Postgres scores every readable chunk and sorts. There is no approximate index
+   on this table; the scale cards cover HNSW and IVF.
+4. **How matching works:** the vector list (cosine), the keyword list (`ts_rank_cd`, with the lexemes
+   each chunk shares with the question), the reciprocal rank fusion arithmetic `1/(k + rank)` per list,
+   and the chosen chunk's cosine broken down by dimension: question, chunk, and their product, with the
+   positive and negative sums that add up to the score.
+5. **What the access policy hid:** the same vector search run as the table owner, with each passage
+   the persona never saw, where it would have ranked, and why. Example: asked by Employee, "What are
+   the salary bands for level 5 engineers?" would have ranked the HR-only salary bands first (cosine
+   0.78); the best passage Employee may read scores 0.44.
+
 ### Control room (Phase 1)
 
 - **Top bar:** the persona switcher, which shows the persona's tenant and access groups. **Compare
