@@ -1,5 +1,5 @@
 import type {
-  AskResult, AuditEntry, ConceptCatalog, Config, ControlResult, Doc, DocChunks, Persona, RunSettings, StageSchema,
+  AskResult, AuditEntry, ConceptCatalog, GoldenExplain, JudgeBias, MetricsExplain, Config, ControlResult, Doc, DocChunks, Persona, RunSettings, StageSchema,
   StreamEvent, DraftResult, EvalListItem, EvalResult, Experiment, ExperimentSummary,
   GoldenQ, GoldenQuestion, GoldenSet, GoldenSetSummary, IndexStatus, Job, NamedConfig, Options,
   EditResult, EmbeddingMap, EvalVariant, OcrDemo, ParseCompare, Playground,
@@ -106,6 +106,15 @@ export const api = {
   parseCompare: (slug?: string, page?: number) =>
     req<ParseCompare>(`/parse/compare?` + new URLSearchParams({ ...(slug ? { slug } : {}), ...(page ? { page: String(page) } : {}) })),
   ocrDemo: (slug?: string) => post<OcrDemo>("/ocr/demo", slug ? { slug } : {}),
+  measure: (body: { base: RunSettings; change: RunSettings; golden_set_id?: number | null; persona?: string; answers?: number }) =>
+    post<Job & { estimate_usd: number }>("/measure", body),
+  goldenExplain: (golden_set_id: number | null, options: RunSettings) => post<GoldenExplain>("/golden/explain", { golden_set_id, options }),
+  metricsExplain: (body: { golden_set_id: number | null; question_id: string; k: number; options: RunSettings; persona?: string }) =>
+    post<MetricsExplain>("/metrics/explain", body),
+  judgeBias: (body: { question?: string; short?: string; long?: string; model?: string }) => post<JudgeBias>("/judge/bias", body),
+  feedback: (body: { question: string; answer: string; rating: "up" | "down"; comment?: string; persona?: string;
+                     trace_id?: string; config?: RunSettings }) =>
+    post<{ recorded: boolean; added_to_golden_set: number | null; golden_set?: string; n?: number; duplicate?: boolean }>("/feedback", body),
   evalCompare: (variants: { label: string; options: RunSettings }[], golden_set_id?: number | null) =>
     post<{ golden_set_id: number; golden_set: string; variants: EvalVariant[] }>("/eval/compare", { variants, golden_set_id }),
 };

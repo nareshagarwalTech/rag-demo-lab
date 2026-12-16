@@ -21,7 +21,7 @@ import yaml
 
 from . import access, golden, jobs
 from . import tracing  # noqa: F401  (registers the Phoenix tracer provider at startup)
-from .config import DEFAULT_CONFIG, PRICES, SETTINGS, RunConfig
+from .config import LOCAL_MODELS, DEFAULT_CONFIG, PRICES, SETTINGS, RunConfig
 from .evaluation import answer_eval, retrieval_eval
 from .pipeline import IndexNotReady, ask, ensure_index, index_status, setup
 from .schema import check_config, stage_schemas
@@ -30,7 +30,9 @@ from .store import connect, upsert_document
 
 app = FastAPI(title="RAG demo lab", version="0.3.0")
 from .lab import router as lab_router  # noqa: E402  (Phase 2 card endpoints)
+from .evalviews import router as evalviews_router  # noqa: E402  (Phase 3, stage 6 cards)
 app.include_router(lab_router)
+app.include_router(evalviews_router)
 app.add_middleware(CORSMiddleware, allow_origins=SETTINGS.cors_origins.split(","),
                    allow_methods=["*"], allow_headers=["*"])
 
@@ -75,6 +77,12 @@ class ConfigIn(BaseModel):
     model: str | None = None
     effort: str | None = None
     citations: str | None = None
+    temperature: float | None = None
+    output_format: str | None = None
+    stream: str | None = None
+    prompt_template: str | None = None
+    context_budget: int | None = None
+    refusal_threshold: float | None = None
 
     def to_config(self) -> RunConfig:
         """Checked against the settings each stage declares (see GET /stages)."""
@@ -126,7 +134,8 @@ def _dynamic_choices(embed: bool = True) -> dict:
     """The option lists that come from outside the code: Claude models (priced in config.py)
     and the embedding models Ollama has pulled."""
     return {"claude_models": [{"value": m, "label": f"{m} · ${p[0]}/${p[1]} per M tokens"}
-                              for m, p in PRICES.items()],
+                              for m, p in PRICES.items()] +
+                             [{"value": m, "label": f"{m.split(':', 1)[1]} · local (Ollama), free"} for m in LOCAL_MODELS],
             "embed_models": [{"value": m, "label": m} for m in
                              (_ollama_embed_models() if embed else [DEFAULT_CONFIG.embed_model])]}
 

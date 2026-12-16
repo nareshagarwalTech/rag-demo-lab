@@ -287,3 +287,91 @@ export function CompareView({ runs }: { runs: Run[] }) {
     </div>
   );
 }
+
+/** The exact request the model reads: each segment, its size, the budget, and what the budget cut. */
+export function PromptXrayView({ run }: { run: Run }) {
+  const x = run.result?.prompt;
+  const [open, setOpen] = useState<number | null>(null);
+  if (!x) return <div className="muted small">This run sent no prompt (it was refused before the model).</div>;
+  const total = x.segments.reduce((n, s) => n + s.tokens, 0) || 1;
+  const cap = Math.max(total, x.budget || 0);
+  const real = run.result?.usage.input_tokens;
+  return (
+    <div className="col" style={{ gap: 10 }}>
+      <div className="row wrap small" style={{ gap: 12 }}>
+        <span>Template <b>{x.template}</b></span>
+        <span>Passages as <b>{x.format}</b></span>
+        <span>Output <b>{x.output_format}</b></span>
+        <span>≈{x.total_tokens.toLocaleString()} tokens sent{real ? ` (the model counted ${real.toLocaleString()})` : ""}</span>
+        {x.budget ? <span>Budget <b>{x.budget.toLocaleString()}</b> tokens for passages, {x.passage_tokens.toLocaleString()} used{x.trimmed_tokens ? `, ${x.trimmed_tokens.toLocaleString()} cut` : ""}</span> : <span className="muted">no token budget</span>}
+      </div>
+      <div className="xray-bar" title="Each segment's share of the prompt; grey = cut by the budget">
+        {x.segments.map((s, i) => (
+          <span key={i} className={`k-${s.kind}`} style={{ width: `${(100 * s.tokens) / cap}%`, opacity: open === null || open === i ? 1 : 0.5 }}
+            title={`${s.title}: ≈${s.tokens} tokens`} onClick={() => setOpen(i)} />
+        ))}
+      </div>
+      <div className="row tiny muted" style={{ gap: 12 }}>
+        <span><span className="k-instructions" style={{ display: "inline-block", width: 9, height: 9 }} /> instructions</span>
+        <span><span className="k-document" style={{ display: "inline-block", width: 9, height: 9 }} /> passages</span>
+        <span><span className="k-question" style={{ display: "inline-block", width: 9, height: 9 }} /> question</span>
+        <span><span className="k-trimmed" style={{ display: "inline-block", width: 9, height: 9 }} /> cut by the budget (lowest score first)</span>
+      </div>
+      {x.segments.map((s, i) => (
+        <div key={i} className={`xray-seg ${s.kind}`} onClick={() => setOpen(open === i ? null : i)} style={{ cursor: "pointer" }}>
+          <div className="row" style={{ gap: 8 }}>
+            <span className={`k-${s.kind}`} style={{ width: 9, height: 9, borderRadius: 2 }} />
+            <span className="xray-title grow small"><b>{s.n ? `[${s.n}] ` : ""}{s.title}</b>{s.kind === "trimmed" ? " (cut)" : ""}</span>
+            {s.score !== undefined && <span className="tiny mono muted">score {s.score.toFixed(3)}</span>}
+            <span className="tiny mono">≈{s.tokens}</span>
+          </div>
+          {open === i && <pre>{s.text}</pre>}
+        </div>
+      ))}
+      {x.schema && <details><summary className="tiny muted">The JSON schema the answer must match</summary>
+        <pre className="json-out">{JSON.stringify(x.schema, null, 2)}</pre></details>}
+    </div>
+  );
+}
+
+/** RAGAS-style scores for a graded run: the answer split into claims, each marked supported or not,
+ *  and the scores built from them. Runs are graded when the card asks for it. */
+export function QualityView({ run }: { run: Run }) {
+  const q = run.result?.quality;
+  if (!q) return <div className="muted small">No result yet.</div>;
+  const k = q.kpis;
+  const pct = (v: number | null | undefined) => (v === null || v === undefined ? "–" : `${Math.round(v * 100)}%`);
+  if (!q.scored)
+    return (
+      <div className="col small" style={{ gap: 6 }}>
+        <div className="muted">This run wasn&apos;t graded (grading is one Claude Opus call; the RAGAS card turns it on). Free scores:</div>
+        <div className="row wrap" style={{ gap: 10 }}>
+          <span>Citation coverage <b>{pct(k.citation_coverage)}</b></span>
+          <span>Cited chunks <b>{k.cited_chunks}</b></span>
+          <span>Top score <b>{k.top_score?.toFixed(3) ?? "–"}</b></span>
+        </div>
+      </div>
+    );
+  return (
+    <div className="col" style={{ gap: 8 }}>
+      <div className="row wrap small" style={{ gap: 12 }}>
+        <span title="RAGAS faithfulness: claims a passage supports ÷ all claims">Groundedness <b>{pct(k.groundedness)}</b></span>
+        <span title="Claims no passage contradicts ÷ all claims">No contradictions <b>{pct(k.faithfulness)}</b></span>
+        <span>Answer relevance <b>{pct(k.answer_relevance)}</b></span>
+        <span>Context relevance <b>{pct(k.context_relevance)}</b></span>
+        <span>Correctness <b>{pct(k.correctness)}</b></span>
+        <span>Citation coverage <b>{pct(k.citation_coverage)}</b></span>
+        {q.verdict && <span className={`pill ${q.verdict === "correct" ? "good" : q.verdict === "wrong" ? "bad" : "warn"}`}>{q.verdict}</span>}
+      </div>
+      {q.reason && <div className="tiny muted">{q.reason}</div>}
+      <b className="small">Claims in the answer</b>
+      {(q.claims || []).map((c, i) => (
+        <div key={i} className={`sent ${c.status === "supported" ? "cited" : "unsupported"}`}>
+          <span className={`pill tiny ${c.status === "supported" ? "good" : "bad"}`}>{c.status}</span> {c.claim}
+          {c.passages.length ? <span className="tiny faint"> · passages {c.passages.join(", ")}</span> : null}
+        </div>
+      ))}
+      <div className="tiny faint">Groundedness (RAGAS calls it faithfulness) = supported claims ÷ all claims; an unsupported claim lowers it, a contradicted one also lowers “no contradictions”. Graded by {q.grader?.model} for {q.grader ? `$${q.grader.cost_usd.toFixed(4)}` : "–"}.</div>
+    </div>
+  );
+}

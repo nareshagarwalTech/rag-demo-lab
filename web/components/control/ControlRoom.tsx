@@ -5,6 +5,8 @@ import type { Concept, ConceptCatalog, InspectorTab, Persona, RunSettings, Stage
 import { EditPanel, EvalPanel, OcrPanel, ParsePanel, PlaygroundPanel } from "./CardPanels";
 import Catalog from "./Catalog";
 import Inspector from "./Inspector";
+import MeasurePanel from "./MeasurePanel";
+import { GoldenPanel, JudgePanel, MetricsPanel } from "./Stage6Panels";
 import OptionsDrawer from "./OptionsDrawer";
 import RunColumn, { type Run, type StageState } from "./RunColumn";
 
@@ -114,6 +116,11 @@ export default function ControlRoom() {
         update(i, (r) => ({ ...r, note: e.status === "end" ? undefined : `Building the index for these settings: ${e.detail || ""}` }));
         return;
       }
+      if (e.status === "token") { // streamed answer text: shown as it is written
+        update(i, (r) => ({ ...r, streamText: (r.streamText || "") + e.text,
+          stages: { ...r.stages, [e.stage]: { status: "running", detail: "streaming…" } } }));
+        return;
+      }
       const status: StageState["status"] =
         e.status === "start" ? "running" : e.status === "blocked" ? "blocked" : e.detail?.startsWith("skipped") ? "skipped" : "done";
       update(i, (r) => ({ ...r, stages: { ...r.stages, [e.stage]: { status, ms: e.ms, detail: e.detail } } }));
@@ -121,7 +128,7 @@ export default function ControlRoom() {
     await Promise.allSettled(
       columns.map((v, i) =>
         askStream({ question: v.question || question, config: { ...settings, ...(v.options || {}) }, persona: v.persona!,
-                    history: v.history }, onEvent(i), ac.signal)
+                    history: v.history, score: !!card?.score }, onEvent(i), ac.signal)
           .then((res) => update(i, (r) => {
             const st = { ...r.stages };
             for (const s of queryStages) if (!st[s.stage]) st[s.stage] = { status: "skipped" };
@@ -210,6 +217,9 @@ export default function ControlRoom() {
         {card && kind === "ocr" && <OcrPanel />}
         {card && kind === "parse" && <ParsePanel />}
         {card && kind === "edit" && <EditPanel card={card} settings={settings} onRun={run} />}
+        {card && kind === "golden" && <GoldenPanel card={card} settings={settings} />}
+        {card && kind === "metrics" && <MetricsPanel card={card} settings={settings} persona={persona} />}
+        {card && kind === "judge" && <JudgePanel card={card} />}
 
         {asks && (
           <div className="row">
@@ -243,7 +253,7 @@ export default function ControlRoom() {
         ) : (
           <div className="run-cols" style={{ gridTemplateColumns: `repeat(${runs.length}, minmax(0, 1fr))` }}>
             {runs.map((r, i) => (
-              <RunColumn key={i} run={r} stages={queryStages} focus={focus} explain={explain}
+              <RunColumn key={i} run={r} stages={queryStages} focus={focus} explain={explain} settings={settings}
                 selected={runs.length > 1 && i === selected} onSelect={() => setSelected(i)} />
             ))}
           </div>
@@ -254,7 +264,9 @@ export default function ControlRoom() {
       </div>
 
       <OptionsDrawer stages={stages} settings={settings} base={base} focus={focus} explain={explain}
-        onChange={setSettings} onReset={() => setSettings(base)} />
+        onChange={setSettings} onReset={() => setSettings(base)}>
+        <MeasurePanel base={base} settings={settings} persona={persona} />
+      </OptionsDrawer>
     </div>
   );
 }

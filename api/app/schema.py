@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from .config import RunConfig
 from .retrieval import ContextBuilder, QueryTransformer, Reranker, Retriever
-from .stages import (AccessFilter, Chunker, ClaudeGenerator, DocumentBlockAssembler, MarkdownParser, OllamaEmbedder,
+from .generation import Generator, PromptBuilder
+from .stages import (AccessFilter, Chunker, MarkdownParser, OllamaEmbedder,
                      Option)
 
 PIPELINE = (
@@ -20,10 +21,11 @@ PIPELINE = (
     ("retrieve", Retriever, "Retrieve", "query", "Candidates by vector, keyword or SPLADE, fused; only among chunks "
                                                  "the persona may read"),
     ("rerank", Reranker, "Rerank", "query", "Re-order candidates by reading question and passage together"),
-    ("assemble", ContextBuilder, "Assemble", "query", "Passages become document blocks with citations on"),
-    ("generate", ClaudeGenerator, "Generate + cite", "query", "Claude answers from the blocks and cites them"),
+    ("assemble", ContextBuilder, "Assemble", "query", "Pick, expand, compress and order the passages"),
+    ("prompt", PromptBuilder, "Prompt", "query", "Template, token budget and refusal threshold: the exact request "
+                                                 "the model reads (see the Prompt X-ray)"),
+    ("generate", Generator, "Generate + cite", "query", "The model answers, cites its sources, as text or JSON"),
 )
-_ = DocumentBlockAssembler  # builds the blocks; its settings are ContextBuilder's
 
 
 def stage_options() -> list[Option]:

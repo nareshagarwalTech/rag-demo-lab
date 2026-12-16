@@ -125,6 +125,45 @@ def seed_builtin(conn) -> None:
                      (BUILTIN_NAME, json.dumps(docs), json.dumps(qs)))
 
 
+# Golden sets for the other corpora (Phase 3), seeded like the built-in one: (file, name, corpus)
+CORPUS_SETS = (("ops_copilot.jsonl", "Ops copilot: Kubernetes + runbooks", "ops"),
+               ("filings_analyst.jsonl", "Filings analyst: Ubiquiti 10-Ks", "filings"))
+
+
+def seed_corpus_sets(conn) -> None:
+    from pathlib import Path
+
+    from .store import corpus_docs
+    folder = Path(SETTINGS.golden_file).parent  # next to the built-in set
+    for fname, name, corpus in CORPUS_SETS:
+        try:
+            raw = [json.loads(l) for l in open(folder / fname) if l.strip()]
+        except FileNotFoundError:
+            continue
+        qs = clean_questions(raw)
+        full = f"{name} ({len(qs)} questions)"
+        docs = corpus_docs(conn, corpus)
+        row = conn.execute("SELECT id FROM golden_sets WHERE source='corpus' AND name LIKE %s",
+                           (name + "%",)).fetchone()
+        if row:
+            conn.execute("UPDATE golden_sets SET name=%s, docs=%s, questions=%s WHERE id=%s",
+                         (full, json.dumps(docs), json.dumps(qs), row[0]))
+        else:
+            conn.execute("INSERT INTO golden_sets (name, source, docs, questions) VALUES (%s,'corpus',%s,%s)",
+                         (full, json.dumps(docs), json.dumps(qs)))
+
+
+def for_corpus(conn, corpus: str) -> dict | None:
+    """The seeded golden set for a corpus (the built-in one for policy)."""
+    if corpus == "policy":
+        return get(conn, None)
+    name = next((n for _, n, c in CORPUS_SETS if c == corpus), None)
+    if not name:
+        return None
+    r = conn.execute(f"SELECT {_COLS} FROM golden_sets WHERE source='corpus' AND name LIKE %s", (name + "%",)).fetchone()
+    return _row(r) if r else None
+
+
 def _row(r) -> dict:
     return {"id": r[0], "name": r[1], "source": r[2], "docs": r[3], "questions": r[4],
             "created_at": r[5].isoformat() if r[5] else None, "updated_at": r[6].isoformat() if r[6] else None}

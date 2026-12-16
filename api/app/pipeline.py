@@ -25,7 +25,8 @@ from . import access, golden, quality
 from .access import Persona
 from .config import DEFAULT_CONFIG, PRICES, SETTINGS, RunConfig
 from .retrieval import ContextBuilder, Helper, QueryTransformer, Reranker, Retriever
-from .stages import (AccessFilter, Answer, ClaudeGenerator, Document, DocumentBlockAssembler, MarkdownParser,
+from .generation import Answer, Generator, PromptBuilder
+from .stages import (AccessFilter, Document, MarkdownParser,
                      NoIdentity, OllamaEmbedder, make_chunker)
 from .store import connect, corpus_docs, init_schema, upsert_document
 from .tracing import current_trace_id, flush, set_output, stage_span
@@ -57,6 +58,7 @@ def setup() -> None:
     load_ops(conn, parser)
     access.apply_labels(conn)
     golden.seed_builtin(conn)
+    golden.seed_corpus_sets(conn)
     threading.Thread(target=load_filings, daemon=True).start()
 
 
@@ -379,7 +381,7 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
     embedder = OllamaEmbedder(cfg.embed_model)
     helper = Helper()
     retriever = Retriever(conn, embedder, p, emit)
-    assembler, generator = DocumentBlockAssembler(), ClaudeGenerator()
+    prompter, generator = PromptBuilder(), Generator(conn, helper)
     timings = {}
     t_all = time.perf_counter()
     with stage_span("rag_query", "CHAIN", question, **{"lab.config": cfg.as_dict(),
@@ -450,20 +452,40 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
             ctx = builder.build(search_q, cfg, hits, extra)
         else:
             ctx = []
-        content = assembler.assemble(search_q, ctx)
         timings["assemble_ms"] = round((time.perf_counter() - t) * 1000)
-        emit("assemble", "end", ms=timings["assemble_ms"], detail=f"{len(ctx)} document blocks, "
+        emit("assemble", "end", ms=timings["assemble_ms"], detail=f"{len(ctx)} passages, "
              f"{sum(len(h.text) for h in ctx):,} chars")
         t = time.perf_counter()
+        emit("prompt", "start")
+        prompt = prompter.build(search_q, ctx, cfg)
+        ctx = prompt.hits  # the passages that made it into the prompt (a token budget can cut some)
+        timings["prompt_ms"] = round((time.perf_counter() - t) * 1000)
+        bud = f", {len(prompt.trimmed)} cut by the budget" if prompt.trimmed else ""
+        emit("prompt", "end", ms=timings["prompt_ms"], detail=f"{cfg.prompt_template} template, "
+             f"≈{prompt.xray['total_tokens']:,} tokens{bud}")
+        t = time.perf_counter()
         emit("generate", "start")
-        if ctx or cfg.context_mode == "none":
-            answer = generator.generate(content, ctx, cfg)
-            detail = f"{answer.usage['output_tokens']} tokens out, {len(answer.citations)} cited"
+        best = max((h.score for h in ctx), default=None)
+        empty_usage = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0}
+        if cfg.refusal_threshold and ctx and best is not None and best < cfg.refusal_threshold:
+            answer = Answer(f"I don't know based on the documents I was given: the best passage scores {best:.2f}, "
+                            f"below the refusal threshold {cfg.refusal_threshold:.2f}.", [], dict(empty_usage),
+                            cfg.model, "below_threshold",
+                            {"sentences": [], "refused_by_threshold": True, "best_score": round(best, 4),
+                             "nearest": [{"title": h.doc_title, "heading": h.heading, "score": round(h.score, 4),
+                                          "chunk_id": h.chunk_id} for h in ctx[:3]]})
+            detail = f"skipped: best score {best:.2f} < threshold {cfg.refusal_threshold:.2f}"
+        elif ctx or cfg.context_mode == "none":
+            answer = generator.generate(prompt, cfg, emit)
+            ttft = answer.extra.get("ttft_ms")
+            detail = (f"{answer.usage['output_tokens']} tokens out, {len(answer.citations)} cited"
+                      + (f", first token {ttft} ms" if ttft is not None else ""))
         else:  # nothing this persona may read matched: there is nothing to send to the model
-            answer = Answer(NO_PASSAGES, [], {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0},
-                            cfg.model, "no_passages")
+            answer = Answer(NO_PASSAGES, [], dict(empty_usage), cfg.model, "no_passages", {"sentences": []})
             detail = "skipped: no passages to answer from"
         timings["generate_ms"] = round((time.perf_counter() - t) * 1000)
+        if answer.extra.get("ttft_ms") is not None:
+            timings["ttft_ms"] = answer.extra["ttft_ms"]
         emit("generate", "end", ms=timings["generate_ms"], detail=detail)
         set_output(root, answer.text)
     timings["total_ms"] = round((time.perf_counter() - t_all) * 1000)
@@ -550,4 +572,6 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
             "SELECT stats FROM indexes WHERE key=%s", (cfg.index_key,)).fetchone() or [None])[0]},
         "transform": tf,
         "corpus": cfg.corpus,
+        "prompt": prompt.xray,
+        "generation": answer.extra,
     }

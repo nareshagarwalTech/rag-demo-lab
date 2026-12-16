@@ -17,6 +17,11 @@ chunking, advanced retrieval), two more corpora (**Ops copilot**: Kubernetes doc
 RRF), rerankers (cross-encoder, Claude, ColBERT) and four new inspector tabs: retrieval board, chunks,
 embedding map and compare.
 
+Phase 3 adds the **stage 5–6 cards** (generation, context and citations; evaluation and observability),
+golden sets for the Ops and Filings corpora, and **Measure before vs after**: change any option in the
+drawer and the lab scores both settings on a golden set (retrieval free, graded answers optional), with
+every question that was fixed or broken and why.
+
 ```
 parse → chunk (heading-aware, ≤1800 chars / 200 overlap) → embed (Qwen3-Embedding 0.6B, Ollama)
       → index (Postgres + pgvector, exact cosine search; each chunk keeps its access labels)
@@ -87,7 +92,9 @@ Five tabs at http://localhost:3100. The **Control room** is the default.
   - **Audit log:** who asked, as which persona, chunks used and filtered.
   - **Trace:** per-stage times and the Phoenix link.
 
-  Phase 2 adds four more (below). The prompt X-ray arrives in Phase 3.
+  Phase 2 adds four more (below). Phase 3 adds the **Prompt X-ray** (the prompt as sent, split into
+  instructions, passages, trimmed passages and question, with token counts) and **Quality** (the
+  graded answer, claim by claim).
 
 ### Stage 1–3 cards (Phase 2)
 
@@ -139,6 +146,57 @@ Two lessons the cards show:
 - **PDF headings are flattened.** Docling marks 10-K section titles as top-level headings, so one level-1
   heading ("Management contracts…") prefixed every chunk after page 80 and buried the income statement.
   PDF headings are now all one level.
+
+### Stage 5–6 cards and Measure (Phase 3)
+
+Generation now runs in two declared steps, **Prompt** and **Generate + cite**, so their options are in the
+drawer like everything else:
+
+| Option | Choices | What it shows |
+|---|---|---|
+| Prompt template | strict, XML tags, loose | grounding rules and data kept apart from instructions |
+| Context budget | tokens (0 = none) | lowest-scoring passages cut first; the X-ray shows them struck through |
+| Refusal threshold | best score 0–1 | refuses before the model is called: no tokens, nearest sources listed |
+| Model | Claude Haiku / Sonnet / Opus 5.5, `qwen3:4b` local (Ollama) | cost, speed and faithfulness side by side |
+| Temperature | local model only | current Claude models reject sampling parameters |
+| Output | text, JSON schema | constrained decoding; the answer renders with citations and a validity tick |
+| Citations | none, asked for in the prompt, Citations API, checked afterwards | per-sentence support; a Claude Haiku check marks unsupported sentences red |
+| Streaming | off, on | time to first token |
+
+Every citation carries the chunk id, a hash of the chunk's text, the document's version and a hash of the
+document, so an answer can be traced to the exact stored text.
+
+Stage 6 cards:
+
+- **Golden set and tags:** every question with its tags, expected answer, the chunk holding its evidence
+  and what each persona should get (answer, refuse because it can't read the evidence, or blocked).
+- **Retrieval metrics:** recall@k, MRR and nDCG@k worked out for one question, with a k slider.
+- **RAGAS faithfulness and relevance:** the answer split into claims and graded against the passages
+  (Claude Opus). The loose prompt fills in FMLA facts the handbook doesn't hold, and groundedness drops.
+- **LLM judge and its biases:** a short and a padded answer judged in both orders, and an identical pair
+  three times. Claude Haiku picked the first of an identical pair every time: position bias.
+- **Experiments and A/B, drift:** leaderboards on any corpus's golden set; the drift card shows recall by
+  question tag (swapping to bge-m3 leaves the average close but drops single-hop recall from 90% to 60%).
+- **User feedback:** thumbs up and down under every answer; a thumbs-down adds the question to the
+  "Feedback candidates" golden set, tagged needs-review.
+- **Tracing** (from Phase 1).
+
+**Measure before vs after** appears in the options drawer as soon as one option differs from the
+preset. It builds both indexes, runs the retrieval eval on both (recall@k, MRR, nDCG@k, precision),
+optionally grades 6, 12 or 30 answers per side (correctness, faithfulness, refusal accuracy, citation
+coverage, p50/p95 latency, cost), and lists each question that flipped with its failure label: not
+retrieved, ranked low, partly retrieved, cut from the prompt, not grounded, wrong answer, or answered
+when it should have refused. Retrieval-only runs are free; six graded answers per side cost about $0.30.
+
+New golden sets, seeded at startup:
+
+| Set | Questions | Answerable | Built from |
+|---|---|---|---|
+| Ops copilot: Kubernetes + runbooks | 34 | 30 | Claude Sonnet drafts, evidence quotes checked against the corpus, 2 unanswerable added |
+| Filings analyst: Ubiquiti 10-Ks | 34 | 31 | Claude Sonnet drafts plus table questions (revenue, net income, EPS) checked against the filings, 3 unanswerable |
+
+Retrieval on them (dense, top-5): Ops recall@5 0.87, MRR 0.78, nDCG@5 0.82; Filings recall@5 0.40,
+MRR 0.32 (most of its evidence sits in tables; top-k 10 lifts recall to 0.53).
 
 ### Personas and access control
 
@@ -252,6 +310,9 @@ bge-m3 beat the baseline.
 - `api/app/jobs.py` — background jobs for index builds, uploads and evals (the UI polls them)
 - `api/app/eval_retrieval.py` — the retrieval eval from the command line
 - `api/app/retrieval.py` — Phase 2 retrieval: query transforms, routing, keyword/SPLADE/hybrid search with RRF, threshold, MMR, rerankers, context order and compression
+- `api/app/generation.py` — Phase 3 prompt builder (templates, budget, X-ray) and generator (Claude or local model, citations, JSON, streaming, provenance)
+- `api/app/measure.py` — Measure before vs after: both indexes, retrieval and graded-answer evals, flips and failure labels
+- `api/app/evalviews.py` — golden-set explainer, worked metrics, judge-bias demo, user feedback
 - `api/app/lab.py` — playground, embedding map, parse and OCR comparisons, document edits
 - `api/app/warm.py` — builds every index, sparse vector and summary the cards use (`scripts/warm.sh`)
 - `models/` — fastembed service: cross-encoder reranker, SPLADE, ColBERT
@@ -259,6 +320,7 @@ bge-m3 beat the baseline.
 - `web/` — the lab UI (Next.js 16, Plotly), built and run in Docker
 - `data/handbook/` — 26 GitLab Handbook pages (CC BY-SA 4.0, see `LICENSE`), pinned to the commit in `COMMIT`; refetch with `scripts/fetch_handbook.sh`
 - `data/golden/policy_desk.jsonl` — 30 questions: expected answer, evidence as *(doc, verbatim quote)*, and tags
+- `data/golden/ops_copilot.jsonl`, `data/golden/filings_analyst.jsonl` — 34 questions each for the Ops and Filings corpora
 - `data/acme/` — seven planted Acme documents (invented): the three access-restricted ones, plus vacation, travel and expense policies for the contextual, metadata and edit cards
 - `data/ops/` — Ops copilot corpus: Kubernetes docs subset and Acme runbooks
 - `data/filings/` — Filings analyst corpus: three 10-K PDFs and checked figures

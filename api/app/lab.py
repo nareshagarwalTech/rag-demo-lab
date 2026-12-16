@@ -306,6 +306,36 @@ def eval_compare(req: EvalCompare):
         n = res["summary"]["ALL"]["n"]
         out.append({"label": v.label, "options": v.options or {}, "index_key": cfg.index_key,
                     "summary": res["summary"]["ALL"], "chunks": res["chunks"], "seconds": round(sec, 2),
+                    "by_tag": {t: v for t, v in res["summary"].items() if t != "ALL"},
                     "ms_per_question": round(sec * 1000 / max(n, 1), 1),
                     "rows": [{k: r[k] for k in ("id", "question", "hit", "first_rank", "best_rank")} for r in res["rows"]]})
     return {"golden_set_id": gs["id"], "golden_set": gs["name"], "variants": out}
+
+
+# ---------------------------------------------------------------- measure a change (Phase 3 gate)
+
+
+class MeasureIn(BaseModel):
+    base: dict | None = None        # the card's settings (or the drawer's before the change)
+    change: dict                    # the same, with the option(s) changed
+    golden_set_id: int | None = None
+    persona: str | None = None
+    answers: int = 0                # 0 = retrieval only (free); n = also grade n answers under each config
+
+
+@router.post("/measure")
+def measure_change(req: MeasureIn):
+    """Before-and-after numbers for one change, as a job: GET /jobs/{id} for progress and the result."""
+    from . import jobs
+    from .access import get_persona
+    from .measure import estimate, measure
+    base, change = _cfg(req.base), _cfg({**(req.base or {}), **req.change})
+    conn = connect()
+    gs = golden.get(conn, req.golden_set_id)
+    if gs is None:
+        raise HTTPException(404, "no such golden set")
+    persona = get_persona(req.persona)
+    n = max(0, min(req.answers, 30))
+    label = ", ".join(f"{k}={v}" for k, v in req.change.items())
+    job = jobs.start("measure", lambda p: measure(base, change, gs, persona, n, p), label=label)
+    return {**job, "estimate_usd": estimate(n) if n else 0.0}

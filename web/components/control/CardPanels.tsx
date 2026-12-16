@@ -1,4 +1,5 @@
 "use client";
+import { useCardGoldenSet } from "./Stage6Panels";
 import { useState } from "react";
 import { api, fmtMs } from "@/lib/api";
 import type { Card, EditResult, EvalVariant, OcrDemo, ParseCompare, Playground, RunSettings } from "@/lib/types";
@@ -77,45 +78,79 @@ export function PlaygroundPanel({ card, settings }: { card: Card; settings: RunS
 
 /** The golden set's retrieval metrics under each variant: no Claude calls. */
 export function EvalPanel({ card, settings }: { card: Card; settings: RunSettings }) {
+  const setId = useCardGoldenSet(card, settings);
   const [res, setRes] = useState<EvalVariant[] | null>(null);
+  const [setName, setSetName] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const go = async () => {
     setBusy(true);
     setErr(null);
     try {
-      const r = await api.evalCompare((card.variants || []).map((v) => ({ label: v.label, options: { ...settings, ...(v.options || {}) } })));
+      const r = await api.evalCompare((card.variants || []).map((v) => ({ label: v.label, options: { ...settings, ...(v.options || {}) } })), setId);
       setRes(r.variants);
+      setSetName(r.golden_set);
     } catch (e) {
       setErr((e as Error).message);
     }
     setBusy(false);
   };
   const best = res ? Math.max(...res.map((v) => v.summary.rr)) : 0;
+  const tags = res && card.by_tag ? Object.keys(res[0].by_tag || {}).sort() : [];
+  const pts = (a?: number, b?: number) => (a === undefined || b === undefined ? "" : `${b - a >= 0 ? "+" : ""}${Math.round((b - a) * 100)}`);
   return (
     <div className="card card-pad col" style={{ gap: 8 }}>
       <div className="row">
-        <span className="small grow">Scores retrieval under each setting on the built-in golden set (its 26 answerable questions with evidence quotes). Free: no Claude calls.</span>
-        <button className="btn primary" onClick={go} disabled={busy}>{busy ? <><span className="spinner" /> Evaluating</> : `Run ${card.variants?.length || 0} evals`}</button>
+        <span className="small grow">Scores retrieval under each setting on the golden set&apos;s answerable questions with evidence quotes. Free: no Claude calls.</span>
+        <button className="btn primary" onClick={go} disabled={busy || setId === null}>{busy ? <><span className="spinner" /> Evaluating</> : `Run ${card.variants?.length || 0} evals`}</button>
       </div>
       {err && <div className="error">{err}</div>}
       {res && (
-        <table className="qtable">
-          <thead><tr><th>Setting</th><th>Recall@k</th><th>Hit rate</th><th>MRR</th><th>Precision</th><th>Search time / question</th><th>Chunks</th></tr></thead>
-          <tbody>
-            {res.map((v) => (
-              <tr key={v.label}>
-                <td><b>{v.label}</b></td>
-                <td className="mono">{(v.summary.recall * 100).toFixed(0)}%</td>
-                <td className="mono">{(v.summary.hit * 100).toFixed(0)}%</td>
-                <td className="mono">{v.summary.rr === best ? <b>{v.summary.rr.toFixed(2)}</b> : v.summary.rr.toFixed(2)}</td>
-                <td className="mono">{(v.summary.precision * 100).toFixed(0)}%</td>
-                <td className="mono">{v.ms_per_question} ms</td>
-                <td className="mono">{v.chunks.toLocaleString()}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <>
+          <div className="tiny muted">{setName} · {res[0].summary.n} questions</div>
+          <table className="qtable">
+            <thead><tr><th>Setting</th><th>Recall@k</th><th>Hit rate</th><th>MRR</th><th>nDCG@k</th><th>Precision</th><th>Search time / question</th><th>Chunks</th></tr></thead>
+            <tbody>
+              {res.map((v) => (
+                <tr key={v.label}>
+                  <td><b>{v.label}</b></td>
+                  <td className="mono">{(v.summary.recall * 100).toFixed(0)}%</td>
+                  <td className="mono">{(v.summary.hit * 100).toFixed(0)}%</td>
+                  <td className="mono">{v.summary.rr === best ? <b>{v.summary.rr.toFixed(2)}</b> : v.summary.rr.toFixed(2)}</td>
+                  <td className="mono">{v.summary.ndcg !== undefined ? v.summary.ndcg.toFixed(2) : "–"}</td>
+                  <td className="mono">{(v.summary.precision * 100).toFixed(0)}%</td>
+                  <td className="mono">{v.ms_per_question} ms</td>
+                  <td className="mono">{v.chunks.toLocaleString()}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {tags.length > 0 && (
+            <>
+              <b className="small">Recall@k by question tag (change against “{res[0].label}”, in points)</b>
+              <table className="qtable small">
+                <thead><tr><th>Tag</th><th>n</th>{res.map((v) => <th key={v.label}>{v.label}</th>)}</tr></thead>
+                <tbody>
+                  {tags.map((t) => (
+                    <tr key={t}>
+                      <td>{t}</td><td className="mono">{res[0].by_tag?.[t]?.n}</td>
+                      {res.map((v, i) => {
+                        const a = res[0].by_tag?.[t]?.recall, b = v.by_tag?.[t]?.recall;
+                        const d = a !== undefined && b !== undefined ? b - a : 0;
+                        return (
+                          <td key={v.label} className="mono">
+                            {b !== undefined ? `${Math.round(b * 100)}%` : "–"}
+                            {i > 0 && Math.abs(d) > 1e-9 ? <span className={d > 0 ? "good" : "bad"}> ({pts(a, b)})</span> : null}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+        </>
       )}
     </div>
   );

@@ -1,9 +1,10 @@
 "use client";
+import type { ReactNode } from "react";
 import type { OptionSchema, RunSettings, StageSchema } from "@/lib/types";
 
 /** Every option of every stage, built only from what each stage declares (GET /stages).
  *  Options the current card focuses on sit on top; changed options are marked. */
-export default function OptionsDrawer({ stages, settings, base, focus, explain, onChange, onReset }: {
+export default function OptionsDrawer({ stages, settings, base, focus, explain, onChange, onReset, children }: {
   stages: StageSchema[];
   settings: RunSettings;
   base: RunSettings; // the card's defaults: a value that differs is "changed"
@@ -11,6 +12,7 @@ export default function OptionsDrawer({ stages, settings, base, focus, explain, 
   explain: boolean;
   onChange: (s: RunSettings) => void;
   onReset: () => void;
+  children?: ReactNode; // shown under the header: the "measure this change" panel
 }) {
   const withOptions = stages.filter((s) => s.options.length);
   const ordered = [...withOptions.filter((s) => focus.includes(s.stage)), ...withOptions.filter((s) => !focus.includes(s.stage))];
@@ -20,9 +22,9 @@ export default function OptionsDrawer({ stages, settings, base, focus, explain, 
 
   const control = (o: OptionSchema) => {
     const v = settings[o.key];
-    if (o.type === "int")
+    if (o.type === "int" || o.type === "float")
       return (
-        <input type="number" min={o.min} max={o.max} step={o.step} value={v ?? ""}
+        <input type="number" min={o.min} max={o.max} step={o.step ?? (o.type === "float" ? 0.05 : 1)} value={v ?? ""}
           onChange={(e) => onChange({ ...settings, [o.key]: Number(e.target.value) })} />
       );
     const choices = o.choices || [];
@@ -42,6 +44,7 @@ export default function OptionsDrawer({ stages, settings, base, focus, explain, 
         {nChanged > 0 && <span className="pill warn">{nChanged} changed</span>}
         <button className="btn small ghost" disabled={!nChanged} onClick={onReset} title="Back to the card's settings">Reset</button>
       </div>
+      {children}
       {rebuild && <div className="note">A changed chunk or embedding setting needs its own index: the next run builds it first (about 30 s, free).</div>}
       {ordered.map((s) => (
         <div key={s.stage} className={`drawer-stage ${focus.includes(s.stage) ? "focus" : ""}`}>

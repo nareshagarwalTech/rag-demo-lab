@@ -9,6 +9,7 @@ PRICES = {
     "claude-haiku-5-5": (0.10, 0.50),
     "claude-opus-5-5": (4.00, 20.00),
 }
+LOCAL_MODELS = ("local:qwen3:4b",)  # served by Ollama on this Mac: no per-token cost
 
 
 def _env(name: str, default: str) -> str:
@@ -58,7 +59,14 @@ class RunConfig:
     # generate
     model: str = _env("CLAUDE_MODEL", "claude-sonnet-5-5")
     effort: str = _env("CLAUDE_EFFORT", "low")
-    citations: str = "native"  # Anthropic citations API on document blocks
+    citations: str = "native"   # native (citations API) | prompt ([n] markers) | check (verified after) | none
+    temperature: float = -1.0   # -1 = model default. Current Claude models reject it; the local model takes it
+    output_format: str = "text"  # text | json (structured output against a JSON schema)
+    stream: str = "off"         # off | on: stream tokens as they are written (time to first token)
+    # prompt (assemble)
+    prompt_template: str = "strict"  # strict (only the passages) | xml (passages in XML tags) | loose (may use own knowledge)
+    context_budget: int = 0     # tokens for the passages; 0 = no budget. Lowest-scoring passages are cut first
+    refusal_threshold: float = 0.0  # refuse without calling the model when the best passage scores below this
 
     def with_overrides(self, **kw) -> "RunConfig":
         return replace(self, **{k: v for k, v in kw.items() if v is not None})

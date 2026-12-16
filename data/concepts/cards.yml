@@ -665,6 +665,280 @@ cards:
       Retrieved chunks carry text around the answer. Trimming them cuts cost and noise, at the risk of cutting
       context a careful answer needed.
 
+  # ------------------------------------------------------------------ Phase 3, stage 5: generation, context and citations
+
+  prompt-assembly-and-grounding:
+    phase_built: 3
+    question: How many weeks of paid parental leave does GitLab provide?
+    personas: [employee]
+    variants:
+      - {label: "Strict: answer only from the passages", options: {prompt_template: strict, citations: prompt}}
+      - {label: "XML tags: data apart from instructions", options: {prompt_template: xml, citations: prompt}}
+      - {label: "Loose: may use its own knowledge", options: {prompt_template: loose, citations: prompt}}
+    options: {}
+    focus: [prompt, generate]
+    inspector: prompt
+    watch: >-
+      Open the Prompt X-ray on each column: the same passages, wrapped three ways. The XML template puts every
+      passage inside <documents> tags and the rules in <rules>, so text inside a passage can't pass for an
+      instruction. The strict and XML prompts answer only from the passages and cite them; the loose prompt is free
+      to add what the model already believes, which reads well and is not grounded.
+    explain: >-
+      The prompt is where retrieval meets the model. Grounding instructions, clear separation of data and
+      instructions, and an explicit way to say "I don't know" decide whether a good retrieval turns into a faithful
+      answer.
+
+  context-budget:
+    phase_built: 3
+    question: What does GitLab's parental leave policy cover, and how do I plan my leave?
+    personas: [employee]
+    variants:
+      - {label: "No budget (10 passages)", options: {context_budget: 0}}
+      - {label: "1,500 tokens", options: {context_budget: 1500}}
+      - {label: "600 tokens", options: {context_budget: 600}}
+    options: {top_k: 10}
+    focus: [prompt]
+    inspector: prompt
+    watch: >-
+      Ten passages are retrieved each time. The Prompt X-ray's bar shows the budget filling: with 1,500 tokens the
+      lowest-scoring passages are cut (greyed, struck through) and input tokens and cost fall; at 600 tokens only the
+      best few remain and the answer gets shorter. Passages are cut by score, not by position, so the strongest
+      evidence always stays.
+    explain: >-
+      Every passage costs tokens and adds noise. A budget keeps cost and latency predictable; trimming lowest score
+      first is the simplest policy that keeps what matters.
+
+  refusal-threshold:
+    phase_built: 3
+    question: What is the policy on travel to Mars?
+    personas: [employee]
+    variants:
+      - {label: "Loose prompt, no threshold", options: {prompt_template: loose, refusal_threshold: 0}}
+      - {label: "Strict prompt, no threshold", options: {prompt_template: strict, refusal_threshold: 0}}
+      - {label: "Threshold 0.55", options: {refusal_threshold: 0.55}}
+    options: {}
+    focus: [prompt, generate]
+    inspector: prompt
+    watch: >-
+      Nothing in the handbook covers Mars; the best passage (a travel policy) scores about 0.46. The loose prompt
+      doesn't refuse: it says there is no Mars policy, then pads the answer with general travel rules it cites. The
+      strict prompt sends the same passages and pays for a model call to get "I don't know". The threshold refuses
+      before the model is called: no tokens, no cost, and the nearest sources are listed so the user can see what was
+      close.
+    explain: >-
+      A refusal threshold is a cheap guard for questions the corpus doesn't cover. Set it from your golden set's
+      unanswerable questions; too high and real questions get refused.
+
+  model-choice-and-temperature:
+    phase_built: 3
+    question: How many paid sick days can a GitLab team member use?
+    personas: [employee]
+    score: true
+    variants:
+      - {label: "Claude Haiku 5.5", options: {model: claude-haiku-5-5}}
+      - {label: "Claude Sonnet 5.5", options: {model: claude-sonnet-5-5}}
+      - {label: "Claude Opus 5.5", options: {model: claude-opus-5-5}}
+      - {label: "qwen3 4B, local, temperature 0.2", options: {model: "local:qwen3:4b", temperature: 0.2}}
+    options: {}
+    focus: [generate]
+    inspector: quality
+    watch: >-
+      Same passages, four models. Compare cost (Haiku is a fraction of a cent, the local model is free), time, and
+      the Quality tab's faithfulness: each answer is graded claim by claim. The small local model is slower on this
+      Mac and is the one most likely to add an unsupported claim. Temperature only applies to the local model:
+      current Claude models fix their own sampling.
+    explain: >-
+      The model is a cost, latency and quality trade-off, and grounding narrows the gap: with good passages a small
+      model often answers as well as a large one. Measure on your golden set before paying for the biggest model.
+
+  structured-output:
+    phase_built: 3
+    question: List the types of leave GitLab offers.
+    personas: [employee]
+    variants:
+      - {label: "Free text", options: {output_format: text}}
+      - {label: "JSON schema", options: {output_format: json}}
+    options: {}
+    focus: [generate]
+    inspector: prompt
+    watch: >-
+      The JSON column returns an object that matches the schema (shown at the bottom of the Prompt X-ray): an answer
+      sentence and one item per leave type, each with the passage numbers it came from. The tick means it parsed and
+      validated; the lab renders it with citations like the free-text answer.
+    explain: >-
+      Structured output turns an answer into data another system can use. Constrained decoding against a JSON
+      schema means the output always parses; the content still needs grounding checks.
+
+  citations-and-provenance:
+    phase_built: 3
+    question: How many paid sick days can a GitLab team member use, and what happens after that?
+    personas: [employee]
+    variants:
+      - {label: "None", options: {citations: none}}
+      - {label: "Asked for in the prompt", options: {citations: prompt}}
+      - {label: "Citations API", options: {citations: native}}
+      - {label: "Checked afterwards", options: {citations: check}}
+    options: {}
+    focus: [prompt, generate]
+    inspector: retrieved
+    watch: >-
+      Each answer is shown sentence by sentence. With no citations nothing can be traced. Prompt citations depend on
+      the model writing [n] correctly. The Citations API ties each sentence to the exact text it quotes. The check
+      runs Claude Haiku over every sentence afterwards and marks any sentence no passage supports in red. Each source
+      line shows its chunk id, a hash of the chunk's text and the document's version, so an auditor can prove which
+      text was used.
+    explain: >-
+      Provenance is what makes a RAG answer checkable: every claim points to a stored, versioned piece of text.
+      Native citations are the most reliable; a post-hoc check catches sentences that slipped through.
+
+  streaming:
+    phase_built: 3
+    question: What does GitLab's parental leave policy cover, and how do I plan my leave?
+    personas: [employee]
+    variants:
+      - {label: "Streaming off", options: {stream: "off"}}
+      - {label: "Streaming on", options: {stream: "on"}}
+    options: {}
+    focus: [generate]
+    inspector: trace
+    watch: >-
+      Both take about the same total time. With streaming on, words appear after the first token arrives (shown as
+      "first token" under the answer) instead of all at once at the end, which is what makes a long answer feel fast.
+    explain: >-
+      Time to first token is the latency users feel. Streaming doesn't make generation faster; it lets the user start
+      reading while the rest is written.
+
+  # ------------------------------------------------------------------ Phase 3, stage 6: evaluation and observability
+
+  golden-set-and-tags:
+    phase_built: 3
+    kind: golden
+    question: ""
+    personas: [employee]
+    options: {}
+    focus: [retrieve]
+    watch: >-
+      Every question in the golden set with its tags, its expected answer (click a row) and the chunk that holds its
+      evidence in the current index. The persona columns show what each one should get: the employee answers, the
+      contractor and the Globex user should refuse because they can't read the evidence, and a request with no
+      identity is blocked. Filter by tag to see the mix of single-hop, multi-hop, numeric and unanswerable questions.
+      Pick the Ops or Filings corpus in the options to see their sets.
+    explain: >-
+      A golden set is the lab's ground truth: questions, expected answers and evidence, tagged by kind. Tags let you
+      see which kind of question a change helps or hurts; per-persona expectations make access control testable.
+
+  retrieval-metrics:
+    phase_built: 3
+    kind: metrics
+    question_id: pd-01
+    question: ""
+    personas: [employee]
+    options: {}
+    focus: [retrieve]
+    watch: >-
+      The parental-leave evidence lands at rank 2. Recall@5 is 1 (the quote is in the top 5), MRR is 1/2 = 0.5, and
+      nDCG@5 is 1/log2(3) = 0.63 against an ideal of 1. Move the k slider: recall only cares whether the evidence is in
+      the top k, MRR only where the first hit is, and nDCG rewards every relevant chunk by how high it sits.
+    explain: >-
+      Recall@k asks "did we find it", MRR "how soon", nDCG "how well ordered". Averaged over the golden set they are
+      the numbers every retrieval change is judged by.
+
+  ragas-faithfulness-and-relevance:
+    phase_built: 3
+    question: How does GitLab's parental leave compare with what US law (FMLA) requires?
+    personas: [employee]
+    score: true
+    variants:
+      - {label: "Strict prompt", options: {prompt_template: strict}}
+      - {label: "Loose prompt", options: {prompt_template: loose}}
+    options: {}
+    focus: [generate]
+    inspector: quality
+    watch: >-
+      Each answer is graded by Claude Opus. The Quality tab splits it into claims and marks each one supported,
+      unsupported or contradicted by the passages. The handbook describes GitLab's leave but says nothing about what
+      FMLA requires: the strict prompt says so and every claim is supported; the loose prompt fills in FMLA (12 weeks,
+      unpaid) from its own knowledge, so those claims show up red and groundedness drops, though the answer reads
+      just as well and may even be true.
+    explain: >-
+      RAGAS-style metrics grade the answer against the retrieved context, so they work without a reference answer:
+      faithfulness (is it grounded), answer relevance (does it answer the question) and context relevance (was the
+      retrieval on topic).
+
+  llm-judge-and-its-biases:
+    phase_built: 3
+    kind: judge
+    question: How many weeks of paid parental leave does GitLab provide?
+    personas: [employee]
+    options: {}
+    focus: [generate]
+    watch: >-
+      A short answer and a long padded one with the same facts are judged twice, swapping which comes first; then the
+      same answer is judged against an identical copy three times. A fair judge picks the same answer both ways and
+      has no reason to prefer either slot of an identical pair. Claude Haiku here picks the short answer both ways (no
+      length bias on this pair) but picks the first slot of the identical pair every time: position bias, which
+      decides close calls. Try Sonnet or Opus as the judge.
+    explain: >-
+      LLM judges scale evaluation but have biases: position, length and self-preference. Judge both orders, grade
+      against a rubric or reference answer, and check the judge against people on a sample before trusting it.
+
+  experiments-and-a-b:
+    phase_built: 3
+    kind: eval
+    question: ""
+    personas: [employee]
+    golden: ops
+    variants:
+      - {label: "A: dense search", options: {corpus: ops, retriever: vector}}
+      - {label: "B: hybrid + cross-encoder", options: {corpus: ops, retriever: hybrid, reranker: bge}}
+    options: {corpus: ops}
+    focus: [retrieve, rerank]
+    watch: >-
+      Two option sets on the Ops copilot's 30 answerable questions: one leaderboard row each. B finds more evidence
+      (recall@5 0.87 → 0.95) but ranks it lower (MRR 0.78 → 0.63): the cross-encoder lifts runbooks and how-to pages
+      above the reference pages the golden quotes come from. One number would hide that trade. To see which questions
+      flipped, change an option in the drawer and press "Measure before vs after": the result lists each question that
+      was fixed or broken and why. The Experiment tab runs the same comparison with graded answers, a heatmap and run
+      history.
+    explain: >-
+      An experiment changes one thing and measures it on the same golden set. Retrieval-only runs are free, so screen
+      many options that way, then grade answers only for the survivors.
+
+  drift:
+    phase_built: 3
+    kind: eval
+    by_tag: true
+    question: ""
+    personas: [employee]
+    variants:
+      - {label: "qwen3-embedding (current)", options: {embed_model: "qwen3-embedding:0.6b"}}
+      - {label: "bge-m3", options: {embed_model: "bge-m3"}}
+    options: {}
+    focus: [embed, retrieve]
+    watch: >-
+      Swapping the embedding model is a silent change. With bge-m3 the numeric, keyword-exact, paraphrase and
+      multi-hop questions score the same, while single-hop recall falls from 90% to 60%: the overall average hides
+      where the loss is. The first run builds the bge-m3 index (about a minute, free).
+    explain: >-
+      Drift is quality changing without anyone touching the prompt: a new embedding model, new documents, a model
+      update. Re-run the golden set after every change and compare by tag.
+
+  user-feedback:
+    phase_built: 3
+    question: Does GitLab pay for my home internet?
+    personas: [employee]
+    options: {}
+    focus: [generate]
+    inspector: retrieved
+    watch: >-
+      Under each answer are a thumbs up and a thumbs down. A thumbs-down (with an optional note) stores the
+      feedback with the trace id and adds the question to the "Feedback candidates" golden set, tagged
+      needs-review. Open the Golden set card and pick that set: the question is there, waiting for an expected
+      answer and evidence before it counts in evals.
+    explain: >-
+      Users find the questions your golden set missed. Capturing feedback with the trace and turning it into
+      golden-set candidates closes the loop between production and evaluation.
+
 free_run:
   question: How many weeks of paid parental leave do I get?
   personas: [employee]

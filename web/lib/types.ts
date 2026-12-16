@@ -107,6 +107,10 @@ export type Citation = {
   url: string;
   retrieval_rank: number;
   cited_text: string;
+  page?: number | null;
+  doc_version?: string | null;
+  doc_hash?: string | null;
+  chunk_hash?: string | null;
 };
 
 export type AskResult = {
@@ -229,7 +233,7 @@ export type EvidenceCheck = { id: string; ok: boolean; evidence: { quote: string
 export type GoldenSetSummary = {
   id: number;
   name: string;
-  source: "builtin" | "upload" | "drafted";
+  source: "builtin" | "upload" | "drafted" | "corpus";
   docs: string[] | null;
   n: number;
   n_answerable: number;
@@ -240,7 +244,7 @@ export type GoldenSetSummary = {
 export type GoldenSet = {
   id: number;
   name: string;
-  source: "builtin" | "upload" | "drafted";
+  source: "builtin" | "upload" | "drafted" | "corpus";
   docs: string[] | null;
   questions: GoldenQuestion[];
   checks: EvidenceCheck[];
@@ -319,7 +323,7 @@ export type RunSettings = Record<string, string | number>;
 export type Variant = { label: string; persona?: string; options?: RunSettings; question?: string; history?: string[] };
 
 /** ask: one question, one column per persona or variant. The others open their own panel. */
-export type CardKind = "ask" | "playground" | "eval" | "parse" | "ocr" | "edit" | "map";
+export type CardKind = "ask" | "playground" | "eval" | "parse" | "ocr" | "edit" | "map" | "golden" | "metrics" | "judge";
 
 export type Card = {
   phase_built: number;
@@ -334,6 +338,10 @@ export type Card = {
   inspector?: InspectorTab;
   watch: string;
   explain: string;
+  golden?: string;      // which corpus's golden set the card uses (policy | ops | filings)
+  score?: boolean;      // grade each answer (one Opus call per run)
+  question_id?: string; // the golden question a metrics card starts on
+  by_tag?: boolean;     // an eval card that shows the change per question tag (drift)
 };
 
 export type Concept = {
@@ -354,7 +362,7 @@ export type ConceptCatalog = {
   live: number;
 };
 
-export type InspectorTab = "access" | "retrieved" | "board" | "chunks" | "map" | "compare" | "audit" | "trace";
+export type InspectorTab = "prompt" | "quality" | "access" | "retrieved" | "board" | "chunks" | "map" | "compare" | "audit" | "trace";
 
 export type StageStatus = "idle" | "running" | "done" | "blocked" | "skipped" | "error";
 
@@ -369,6 +377,7 @@ export type StageEvent = {
 export type StreamEvent =
   | StageEvent
   | { type: "stage"; stage: string; status: "progress" | "skipped"; detail?: string; ms?: number }
+  | { type: "stage"; stage: string; status: "token"; text: string; detail?: string; ms?: number }
   | { type: "persona"; persona: Persona }
   | { type: "result"; result: ControlResult }
   | { type: "error"; error: string };
@@ -450,7 +459,20 @@ export type ControlResult = Omit<AskResult, "model" | "timings" | "usage"> & {
                 filters: Record<string, unknown> | null; hyde: string | null };
   corpus?: string;
   index?: IndexStatus & { stats?: Record<string, number> | null };
+  prompt?: PromptXray;
+  generation?: Generation;
 };
+
+export type PromptSegment = { kind: "instructions" | "document" | "trimmed" | "question"; title: string; tokens: number;
+  text: string; n?: number; chunk_id?: number; rank?: number; score?: number };
+export type PromptXray = { template: string; mode: string; format: string; segments: PromptSegment[];
+  passage_tokens: number; total_tokens: number; budget: number | null; trimmed_tokens: number;
+  output_format: string; schema: Record<string, unknown> | null };
+export type Sentence = { text: string; cites: number[]; supported: boolean | null };
+export type Generation = { ttft_ms?: number | null; total_ms?: number; streamed?: boolean; sentences: Sentence[];
+  local?: boolean; structured?: { answer: string; items: { name: string; detail: string; sources: number[] }[] } | null;
+  schema_errors?: string[] | null; citation_mode?: string; refused_by_threshold?: boolean; best_score?: number;
+  nearest?: { title: string; heading: string; score: number; chunk_id: number }[] };
 
 export type MapPoint = { id: number; x: number; y: number; doc: string; title: string; heading: string; source: string; visible: boolean };
 export type EmbeddingMap = { index_key: string; corpus: string; fit_ms: number; points: MapPoint[];
@@ -459,8 +481,9 @@ export type EmbeddingMap = { index_key: string; corpus: string; fit_ms: number; 
 export type Playground = { model: string; dims: number; full_dims: number; ms: number; sentences: string[]; norms: number[];
   preview: number[][]; cosine: number[][]; l2: number[][]; dot: number[][] };
 
+type EvalSummary = { n: number; recall: number; hit: number; rr: number; ndcg?: number; precision: number; top_score: number };
 export type EvalVariant = { label: string; options: RunSettings; index_key: string; chunks: number; seconds: number;
-  ms_per_question: number; summary: { n: number; recall: number; hit: number; rr: number; precision: number; top_score: number };
+  ms_per_question: number; summary: EvalSummary; by_tag?: Record<string, EvalSummary>;
   rows: { id: string; question: string; hit: boolean; first_rank: number | null; best_rank: number | null }[] };
 
 export type ParseCompare = { slug: string; page: number; pages: number;
@@ -471,3 +494,34 @@ export type OcrDemo = { slug: string; title: string; original: string; pdf_b64: 
 
 export type EditResult = { slug: string; replaced?: number; restored?: boolean; reindexed_documents: number;
   chunks_added: number; seconds: number; index_documents: number; index_chunks: number };
+
+export type MeasureMetrics = {
+  index_key: string; top_k: number; retrieval_error: string | null;
+  retrieval?: { n: number; recall: number; mrr: number; ndcg: number; precision: number };
+  answers?: { n: number; correctness: number; correct: number; faithful: number; refusal_accuracy: number;
+              citation_coverage: number | null; p50_latency_ms: number; p95_latency_ms: number;
+              cost_per_question_usd: number; judge_cost_usd: number };
+};
+export type MeasureQuestion = { id: string; question: string; tags: string[]; before: string; after: string;
+  flip: "fixed" | "broke" | "changed" | "same"; rank_before: number | null; rank_after: number | null;
+  answer_before?: string; answer_after?: string; verdict_before?: string; verdict_after?: string };
+export type MeasureResult = { golden_set_id: number; golden_set: string; persona: string | null;
+  changed: Record<string, { before: unknown; after: unknown }>;
+  configs: { before: MeasureMetrics; after: MeasureMetrics };
+  deltas: Record<string, Record<string, number>>; questions: MeasureQuestion[];
+  failures: { before: Record<string, number>; after: Record<string, number> }; flips: Record<string, number> };
+
+export type GoldenExplain = { golden_set_id: number; golden_set: string; index_key: string; tags: string[];
+  personas: { id: string; name: string }[];
+  questions: { id: string; question: string; tags: string[]; answerable: boolean; expected_answer: string;
+    evidence: { doc: string | null; quote: string }[]; chunks: { id: number; doc: string; title: string; heading: string }[];
+    per_persona: Record<string, string> }[] };
+export type MetricsExplain = { question: string; k: number; index_key: string; evidence_chunks: number;
+  evidence_ranks: Record<string, number>;
+  hits: { rank: number; chunk_id: number; doc: string; heading: string; score: number; relevant: boolean; discount: number; gain: number }[];
+  recall: { found: number; quotes: number; value: number; quotes_detail: { quote: string; found_at: number | null }[] };
+  mrr: { first_rank: number | null; value: number };
+  ndcg: { dcg: number; ideal_terms: number[]; idcg: number; value: number } };
+export type JudgeBias = { question: string; model: string; short: string; long: string;
+  order: { short_first: { winner: string; reason: string }; long_first: { winner: string; reason: string }; consistent: boolean };
+  length: { prefers_long: number; of: number }; identical_pair: { picked_A: number; of: number }; cost_usd: number };

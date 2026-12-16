@@ -9,6 +9,8 @@ answer against the expected answer and the passages it was given. Costs money: o
 answer call plus one grading call per question."""
 from __future__ import annotations
 
+import math
+
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
@@ -41,13 +43,13 @@ def _summarize(rows: list[dict], metrics: list[str]) -> dict:
 
 
 def retrieval_eval(cfg: RunConfig, gs: dict, docs: list[str] | None = None,
-                   progress: Callable[[dict], None] | None = None) -> dict:
+                   progress: Callable[[dict], None] | None = None, persona=None) -> dict:
     """Retrieval metrics over the golden set's answerable questions that have evidence quotes."""
     progress = progress or (lambda _: None)
     conn = connect()
     if not index_status(conn, cfg, docs or corpus_docs(conn, cfg.corpus))["ready"]:
         raise RuntimeError(f"index {cfg.index_key} is not built")
-    retriever = Retriever(conn, OllamaEmbedder(cfg.embed_model))
+    retriever = Retriever(conn, OllamaEmbedder(cfg.embed_model), persona)
     qs = [g for g in gs["questions"] if g["answerable"] and g["evidence"]]
     if not qs:
         raise RuntimeError("this golden set has no answerable questions with evidence quotes, "
@@ -62,9 +64,13 @@ def retrieval_eval(cfg: RunConfig, gs: dict, docs: list[str] | None = None,
         ranks = retriever.full_rank(golden.evidence_chunks(conn, g, cfg.index_key, docs), cfg, docs)
         recall = sum(covered) / len(covered)
         n_gold = sum(golden.covers(h.text, g) for h in hits)
+        # nDCG@k with binary relevance: a hit holding evidence counts 1, discounted by log2(rank + 1)
+        dcg = sum(1 / math.log2(h.rank + 1) for h in hits if golden.covers(h.text, g))
+        ideal = sum(1 / math.log2(r + 1) for r in range(1, min(max(len(ranks), 1), len(hits) or 1) + 1))
         rows.append({"id": g["id"], "question": g["question"], "tags": g["tags"],
                      "recall": round(recall, 3), "hit": recall == 1.0, "first_rank": first,
                      "rr": round(1 / first, 3) if first else 0.0,
+                     "ndcg": round(dcg / ideal, 3) if ideal else 0.0,
                      # share of the top k that holds evidence (context precision against the golden set)
                      "precision": round(n_gold / len(hits), 3) if hits else 0.0,
                      "top_score": round(hits[0].score, 4) if hits else None,
@@ -72,7 +78,7 @@ def retrieval_eval(cfg: RunConfig, gs: dict, docs: list[str] | None = None,
                      "best_rank": min(ranks.values()) if ranks else None,
                      "top": [{"rank": h.rank, "doc": h.doc_slug, "heading": h.heading,
                               "score": round(h.score, 4), "gold": golden.covers(h.text, g)} for h in hits]})
-    summary = _summarize(rows, ["recall", "hit", "rr", "precision", "top_score", "margin"])
+    summary = _summarize(rows, ["recall", "hit", "rr", "ndcg", "precision", "top_score", "margin"])
     n_chunks = index_status(conn, cfg, docs)["chunks"]
     return {"kind": "retrieval", "config": cfg.as_dict(), "index_key": cfg.index_key,
             "top_k": cfg.top_k, "chunks": n_chunks, "golden_set_id": gs["id"], "docs": docs,
@@ -82,17 +88,18 @@ def retrieval_eval(cfg: RunConfig, gs: dict, docs: list[str] | None = None,
 
 def answer_eval(cfg: RunConfig, gs: dict, docs: list[str] | None = None,
                 progress: Callable[[dict], None] | None = None,
-                workers: int = 4, judge_model: str | None = None) -> dict:
+                workers: int = 4, judge_model: str | None = None, persona=None,
+                questions: list[dict] | None = None) -> dict:
     judge_model = judge_model or SETTINGS.judge_model
     progress = progress or (lambda _: None)
-    qs = list(gs["questions"])
+    qs = list(questions if questions is not None else gs["questions"])
     client = anthropic.Anthropic()
     done = [0]
 
     def one(g):
         # One answer call plus one grader call: the grader returns the whole quality scorecard.
         run = ask(g["question"], cfg, docs, golden_id=g["id"], save=False, gs=gs,
-                  score=True, judge_model=judge_model, client=client)
+                  score=True, judge_model=judge_model, client=client, persona=persona)
         q, m = run["quality"], run["quality"]["kpis"]
         done[0] += 1
         progress({"step": "grade", "done": done[0], "total": len(qs), "question": g["id"]})
@@ -118,6 +125,8 @@ def answer_eval(cfg: RunConfig, gs: dict, docs: list[str] | None = None,
             "diagnosis": q["diagnosis"],
             "answer_cost_usd": run["usage"]["cost_usd"], "judge_cost_usd": q["grader"]["cost_usd"],
             "latency_ms": run["timings"]["total_ms"], "trace_id": run["trace_id"],
+            "gold_best_rank": (run["gold"] or {}).get("best_rank"),
+            "trimmed": len([s for s in (run.get("prompt") or {}).get("segments", []) if s["kind"] == "trimmed"]),
             "phoenix_url": run["phoenix_url"],
         }
 

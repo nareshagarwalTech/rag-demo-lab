@@ -3,10 +3,12 @@ import { useEffect, useState } from "react";
 import { api, fmtMs, PHOENIX } from "@/lib/api";
 import type { AuditEntry, InspectorTab } from "@/lib/types";
 import type { Run } from "./RunColumn";
-import { BoardView, ChunksView, CompareView, MapView } from "./InspectorViews";
+import { BoardView, ChunksView, CompareView, MapView, PromptXrayView, QualityView } from "./InspectorViews";
 
 const TABS: { id: InspectorTab; label: string }[] = [
   { id: "retrieved", label: "Retrieved chunks" },
+  { id: "prompt", label: "Prompt X-ray" },
+  { id: "quality", label: "Quality" },
   { id: "board", label: "Retrieval board" },
   { id: "chunks", label: "Chunks" },
   { id: "map", label: "Embedding map" },
@@ -15,8 +17,6 @@ const TABS: { id: InspectorTab; label: string }[] = [
   { id: "audit", label: "Audit log" },
   { id: "trace", label: "Trace" },
 ];
-// The other inspector tabs in the plan, and the phase that adds them.
-const LATER = ["Prompt X-ray (P3)"];
 
 function AccessView({ run, asAdmin, setAsAdmin }: { run: Run; asAdmin: boolean; setAsAdmin: (v: boolean) => void }) {
   const [showAll, setShowAll] = useState(false);
@@ -138,7 +138,6 @@ export default function Inspector({ runs, selected, onSelect, tab, setTab, audit
         {TABS.map((t) => (
           <button key={t.id} className={`tab ${tab === t.id ? "active" : ""}`} onClick={() => setTab(t.id)}>{t.label}</button>
         ))}
-        <span className="tiny faint" title="Inspector tabs the later phases add">{LATER.join(" · ")}</span>
         <span className="grow" />
         {runs.length > 1 && tab !== "audit" && tab !== "compare" && (
           <select value={selected} style={{ width: "auto" }} onChange={(e) => onSelect(Number(e.target.value))}>
@@ -151,6 +150,8 @@ export default function Inspector({ runs, selected, onSelect, tab, setTab, audit
         {tab !== "audit" && !run && <div className="muted small">Run a question first.</div>}
         {tab === "access" && run && <AccessView run={run} asAdmin={asAdmin} setAsAdmin={setAsAdmin} />}
         {tab === "board" && run && <BoardView run={run} />}
+        {tab === "prompt" && run && <PromptXrayView run={run} />}
+        {tab === "quality" && run && <QualityView run={run} />}
         {tab === "chunks" && run && <ChunksView run={run} />}
         {tab === "map" && run && <MapView runs={runs} selected={selected} />}
         {tab === "compare" && run && <CompareView runs={runs} />}

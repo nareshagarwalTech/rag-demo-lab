@@ -341,3 +341,30 @@ details > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .parse-page { white-space: pre-wrap; font-size: 11px; line-height: 1.4; height: 360px; overflow: auto; background: var(--panel-2); border-radius: 8px; padding: 8px; margin: 0; }
 .qtable.heat td { text-align: center; }
 textarea { font: inherit; font-size: 13px; border: 1px solid var(--border); border-radius: 8px; padding: 8px; background: var(--panel); color: var(--text); }
+
+/* Phase 3: streaming, sentence support, JSON output, Prompt X-ray */
+.answer-box.streaming { white-space: pre-wrap; }
+.caret { display: inline-block; width: 7px; height: 14px; margin-left: 2px; background: var(--accent); vertical-align: text-bottom; animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.sent { display: block; padding: 1px 4px; border-radius: 4px; }
+.sent.unsupported { background: var(--bad-soft); color: var(--bad); }
+.sent.uncited { border-left: 2px dashed var(--line); }
+.json-out { font-size: 11px; max-height: 220px; overflow: auto; background: var(--bg-soft, rgba(127,127,127,.08)); padding: 8px; border-radius: 6px; }
+.xray-bar { display: flex; height: 14px; border-radius: 4px; overflow: hidden; background: var(--line); }
+.xray-bar > span { display: block; height: 100%; }
+.xray-seg { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+.xray-seg.trimmed { opacity: .55; border-style: dashed; }
+.xray-seg.trimmed .xray-title { text-decoration: line-through; }
+.xray-seg pre { white-space: pre-wrap; font-size: 11px; margin: 4px 0 0; max-height: 160px; overflow: auto; }
+.k-instructions { background: #8a7cf0; } .k-document { background: #3fa7d6; } .k-question { background: #e9a23b; } .k-trimmed { background: #c9c9c9; }
+.measure { border: 1px solid var(--accent); border-radius: 8px; padding: 8px; gap: 6px; }
+.measure-table { width: 100%; border-collapse: collapse; }
+.measure-table td, .measure-table th { padding: 2px 4px; text-align: right; }
+.measure-table td:first-child, .measure-table th:first-child { text-align: left; }
+.measure-table .good { color: var(--good); } .measure-table .bad { color: var(--bad); }
+.mq { padding: 3px 6px; border-left: 3px solid var(--line); }
+.mq.fixed { border-left-color: var(--good); } .mq.broke { border-left-color: var(--bad); } .mq.changed { border-left-color: var(--warn, #e9a23b); }
+.metric-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.gold-row { background: var(--good-soft); }
+.scroll-x { overflow-x: auto; }
+td .good, span.good { color: var(--good); } td .bad, span.bad { color: var(--bad); }
