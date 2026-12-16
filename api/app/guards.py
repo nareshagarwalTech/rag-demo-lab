@@ -350,7 +350,7 @@ def check_output(text: str, cfg: RunConfig) -> tuple[str, list[dict]]:
             return m.group(0)
         findings.append({"kind": "link", "detail": f"link to {urlparse(m.group(0)).hostname} removed"})
         return "[link removed]"
-    text = re.sub(r"https?://[^\s)\]>]+", bare, text)
+    text = re.sub(r"https?://[^\s)\]>\[]+", bare, text)  # stops before a [n] citation marker
     return html.unescape(text).strip(), findings
 
 

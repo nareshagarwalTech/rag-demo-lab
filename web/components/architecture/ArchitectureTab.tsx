@@ -105,12 +105,19 @@ export default function ArchitectureTab({ onOpenCard }: { onOpenCard: (cardId: s
     const st = (l.stages || []).map((s) => refCosts.get(s)).filter(Boolean);
     const ms = st.reduce((a, s) => a + (s?.ms || 0), 0);
     const usd = st.reduce((a, s) => a + (s?.total_usd || 0), 0);
+    const shared = Object.entries(arch.layers)
+      .filter(([k, o]) => k !== id && (o.stages || []).some((x) => (l.stages || []).includes(x)))
+      .map(([, o]) => o.name).join(", ");
     return (
       <button key={id} className={`arch-layer ${layerId === id ? "selected" : ""} ${l.platform ? "platform" : ""}`}
         onClick={() => setLayerId(layerId === id ? null : id)}>
         <b>{l.name}</b>
         <span className="tiny muted">{l.component}</span>
-        {st.length > 0 && <span className="tiny mono arch-metric">{fmtMs(ms)} · {fmtCost(usd)}</span>}
+        {st.length > 0 && (
+          <span className="tiny mono arch-metric" title={shared ? `${(l.stages || []).join(", ")} stage, shared with ${shared}` : ""}>
+            {fmtMs(ms)} · {fmtCost(usd)}{shared && <span className="faint"> · shared stage</span>}
+          </span>
+        )}
       </button>
     );
   };

@@ -443,6 +443,7 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
 
         # request guards: size limits, then the answer cache
         guard_info: dict = {}
+        cache_cfg = cfg  # the settings the cache lookup sees; later stages (model routing) may change cfg
         if cfg.limits == "on" or cfg.cache != "off":
             emit("request", "start")
             t = time.perf_counter()
@@ -459,6 +460,7 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
                             "costs": costs.breakdown(meter, list(helper.calls), 0, None)}
                 if capped:
                     guard_info["limits"] = capped
+                cache_cfg = cfg
                 qvec_cache = (np.array(embedder.embed_query(question, cfg.corpus))
                               if cfg.cache != "off" and cfg.cache_match == "semantic" else None)
                 hit = guards.cache_get(conn, question, cfg, p, qvec_cache)
@@ -762,6 +764,11 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
                                     "raw": raw if raw != answer.text else None}
             if any(f["kind"] == "canary" for f in findings):
                 answer.citations = []
+                answer.extra = {**answer.extra, "sentences": []}
+            elif raw != answer.text and answer.extra.get("sentences"):
+                # clients draw cited answers sentence by sentence, so the check must reach the sentences too
+                answer.extra = {**answer.extra, "sentences": [
+                    {**s_, "text": guards.check_output(s_["text"], cfg)[0]} for s_ in answer.extra["sentences"]]}
             timings["check_ms"] = round((time.perf_counter() - t) * 1000)
             emit("check", "end", ms=timings["check_ms"], detail=(", ".join(f["detail"] for f in findings)[:160]
                                                                   or "clean"))
@@ -872,6 +879,6 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
     }
     if cfg.cache != "off":
         qv = retriever.qvec if cfg.cache_match == "semantic" else None
-        guards.cache_put(conn, question, cfg, p, result, qv)
+        guards.cache_put(conn, question, cache_cfg, p, result, qv)
         result["cache"] = guard_info.get("cache")
     return result
