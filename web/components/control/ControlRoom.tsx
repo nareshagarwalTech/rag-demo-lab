@@ -7,6 +7,7 @@ import Catalog from "./Catalog";
 import Inspector from "./Inspector";
 import MeasurePanel from "./MeasurePanel";
 import { GoldenPanel, JudgePanel, MetricsPanel } from "./Stage6Panels";
+import { ForgetPanel, PoisonPanel, RedTeamPanel } from "./Stage7Panels";
 import OptionsDrawer from "./OptionsDrawer";
 import RunColumn, { type Run, type StageState } from "./RunColumn";
 
@@ -92,7 +93,7 @@ export default function ControlRoom() {
   const columns: Variant[] = card?.variants && kind !== "eval"
     ? card.variants.map((v) => ({ ...v, persona: v.persona || card.personas[0] || persona }))
     : who.map((pid) => ({ label: "", persona: pid }));
-  const asks = kind === "ask" || kind === "parse" || kind === "edit" || kind === "map";
+  const asks = ["ask", "parse", "edit", "map", "cache", "poison", "forget"].includes(kind);
 
   const run = async () => {
     if (!stages || !question.trim() || running) return;
@@ -125,8 +126,8 @@ export default function ControlRoom() {
         e.status === "start" ? "running" : e.status === "blocked" ? "blocked" : e.detail?.startsWith("skipped") ? "skipped" : "done";
       update(i, (r) => ({ ...r, stages: { ...r.stages, [e.stage]: { status, ms: e.ms, detail: e.detail } } }));
     };
-    await Promise.allSettled(
-      columns.map((v, i) =>
+    if (kind === "cache") await api.cacheClear().catch(() => undefined); // each demo starts from an empty cache
+    const one = (v: Variant, i: number) =>
         askStream({ question: v.question || question, config: { ...settings, ...(v.options || {}) }, persona: v.persona!,
                     history: v.history, score: !!card?.score }, onEvent(i), ac.signal)
           .then((res) => update(i, (r) => {
@@ -134,9 +135,12 @@ export default function ControlRoom() {
             for (const s of queryStages) if (!st[s.stage]) st[s.stage] = { status: "skipped" };
             return { ...r, stages: st, result: res };
           }))
-          .catch((e) => update(i, (r) => ({ ...r, error: (e as Error).message }))),
-      ),
-    );
+          .catch((e) => update(i, (r) => ({ ...r, error: (e as Error).message })));
+    if (card?.sequential || kind === "cache") {
+      for (let i = 0; i < columns.length; i++) await one(columns[i], i);
+    } else {
+      await Promise.allSettled(columns.map(one));
+    }
     setRunning(false);
     setAuditTick((t) => t + 1);
   };
@@ -220,6 +224,9 @@ export default function ControlRoom() {
         {card && kind === "golden" && <GoldenPanel card={card} settings={settings} />}
         {card && kind === "metrics" && <MetricsPanel card={card} settings={settings} persona={persona} />}
         {card && kind === "judge" && <JudgePanel card={card} />}
+        {card && kind === "poison" && <PoisonPanel />}
+        {card && kind === "forget" && <ForgetPanel />}
+        {card && kind === "redteam" && <RedTeamPanel />}
 
         {asks && (
           <div className="row">

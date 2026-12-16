@@ -10,3 +10,10 @@ pyyaml>=6.0
 numpy>=1.26
 python-multipart
 umap-learn>=0.5
+# Phase 4: PII masking (Presidio with a small spaCy model)
+presidio-analyzer>=2.2
+spacy>=3.8,<3.9
+en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+# Phase 5 and 6: GraphRAG communities, the IVF-PQ index card
+networkx>=3.3
+faiss-cpu>=1.8

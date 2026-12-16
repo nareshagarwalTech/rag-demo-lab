@@ -31,8 +31,10 @@ from .store import connect, upsert_document
 app = FastAPI(title="RAG demo lab", version="0.3.0")
 from .lab import router as lab_router  # noqa: E402  (Phase 2 card endpoints)
 from .evalviews import router as evalviews_router  # noqa: E402  (Phase 3, stage 6 cards)
+from .guardviews import router as guardviews_router  # noqa: E402  (Phase 4, stage 7 cards)
 app.include_router(lab_router)
 app.include_router(evalviews_router)
+app.include_router(guardviews_router)
 app.add_middleware(CORSMiddleware, allow_origins=SETTINGS.cors_origins.split(","),
                    allow_methods=["*"], allow_headers=["*"])
 
@@ -83,6 +85,12 @@ class ConfigIn(BaseModel):
     prompt_template: str | None = None
     context_budget: int | None = None
     refusal_threshold: float | None = None
+    cache: str | None = None
+    limits: str | None = None
+    planted: str | None = None
+    injection_scan: str | None = None
+    pii: str | None = None
+    output_check: str | None = None
 
     def to_config(self) -> RunConfig:
         """Checked against the settings each stage declares (see GET /stages)."""

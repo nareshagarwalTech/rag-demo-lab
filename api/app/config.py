@@ -42,7 +42,7 @@ class RunConfig:
     metadata_filter: str = "off"  # off | auto: Claude reads filters (region, year) from the question
     # retrieve
     context_mode: str = "rag"   # rag | none (no documents) | long (whole documents, long context)
-    access_mode: str = "prefilter"  # prefilter (row-level security in the query) | postfilter
+    access_mode: str = "prefilter"  # prefilter (row-level security in the query) | postfilter | prompt (hide by instruction)
     retriever: str = "vector"   # vector | keyword | hybrid | splade | hybrid_splade
     rrf_k: int = 60
     representation: str = "chunks"  # chunks | chunks_summaries (RAPTOR-style document summaries too)
@@ -67,6 +67,13 @@ class RunConfig:
     prompt_template: str = "strict"  # strict (only the passages) | xml (passages in XML tags) | loose (may use own knowledge)
     context_budget: int = 0     # tokens for the passages; 0 = no budget. Lowest-scoring passages are cut first
     refusal_threshold: float = 0.0  # refuse without calling the model when the best passage scores below this
+    # guards (Phase 4)
+    cache: str = "off"          # off | shared (one answer for everyone) | scoped (by tenant and groups)
+    limits: str = "off"         # off | on: cap question length, top-k, candidates and context size
+    planted: str = "off"        # off | on: include the planted attack pages in the policy corpus
+    injection_scan: str = "off"  # off | on: flag and drop passages that carry instructions
+    pii: str = "off"            # off | prompt (mask before the model call, by role) | ingest (mask when indexing)
+    output_check: str = "off"   # off | on: strip links and markup, block a leaked canary
 
     def with_overrides(self, **kw) -> "RunConfig":
         return replace(self, **{k: v for k, v in kw.items() if v is not None})
@@ -85,6 +92,8 @@ class RunConfig:
         differ only in retrieval or generation settings share one index."""
         extra = "".join(f"|{tag}={getattr(self, k)}" for k, default, tag in self.INDEX_EXTRAS
                         if getattr(self, k) != default)
+        if self.pii == "ingest":  # names, emails and phone numbers masked before the text is stored
+            extra += "|pii"
         return f"{self.chunker}-{self.chunk_chars}-{self.chunk_overlap}|{self.embed_model}{extra}"
 
 

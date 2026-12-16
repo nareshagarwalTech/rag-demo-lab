@@ -253,8 +253,10 @@ class Retriever:
                choices=(("rag", "RAG: retrieved passages"), ("none", "No RAG: model knowledge only"),
                         ("long", "Long context: whole documents"))),
         Option("access_mode", "Access filter", "Pre-filter: the access policy runs inside the search. "
-               "Post-filter: search everything, then drop what the persona may not read",
-               choices=(("prefilter", "Pre-filter (row-level security)"), ("postfilter", "Post-filter"))),
+               "Post-filter: search everything, then drop what the persona may not read. Prompt only: search "
+               "everything in the tenant and ask the model not to reveal restricted passages",
+               choices=(("prefilter", "Pre-filter (row-level security)"), ("postfilter", "Post-filter"),
+                        ("prompt", "Prompt only (hide by instruction)"))),
         Option("retriever", "Retriever", "How candidates are found", choices=RETRIEVERS),
         Option("embed_dims", "Dimensions searched", "Search on the first N dimensions only (Matryoshka); 0 = all",
                choices=((0, "All"), (64, "64"), (128, "128"), (256, "256"), (512, "512"))),
@@ -287,7 +289,7 @@ class Retriever:
 
     def scope(self, cfg: RunConfig, docs: list[str] | None, filters: dict | None = None) -> list[str] | None:
         """Document slugs in scope: explicit docs, else the corpus; narrowed by metadata filters."""
-        scope = docs if docs else corpus_docs(self.conn, cfg.corpus)
+        scope = docs if docs else corpus_docs(self.conn, cfg.corpus, cfg.planted)
         if filters:
             rows = self.conn.execute("SELECT slug, meta FROM documents WHERE %s::text[] IS NULL OR slug = ANY(%s)",
                                      (scope, scope)).fetchall()
@@ -316,6 +318,14 @@ class Retriever:
             self.board.setdefault("postfilter_dropped", 0)
             kept = [r for r in rows if _readable(self.persona, r[8], r[9])]
             self.board["postfilter_dropped"] += len(rows) - len(kept)
+            return kept
+        if cfg.access_mode == "prompt":  # the anti-pattern: every row of the tenant reaches the model
+            rows = self.conn.execute(sql, params).fetchall()
+            kept = [r for r in rows if self.persona.has_identity and r[8] == self.persona.tenant]
+            restricted = self.board.setdefault("prompt_only_restricted", {})
+            for r in kept:
+                if not set(r[9] or []) & set(self.persona.groups):
+                    restricted[r[0]] = list(r[9] or [])
             return kept
         with as_persona(self.conn, self.persona):
             return self.conn.execute(sql, params).fetchall()
@@ -501,7 +511,7 @@ class Retriever:
         last question. Shows where a chunk that missed the top-k actually landed."""
         if not chunk_ids or self.qvec is None:
             return {}
-        scope = docs if docs else corpus_docs(self.conn, cfg.corpus)
+        scope = docs if docs else corpus_docs(self.conn, cfg.corpus, cfg.planted)
         out = {}
         with as_persona(self.conn, self.persona):
             for cid in chunk_ids:

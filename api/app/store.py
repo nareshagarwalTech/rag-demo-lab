@@ -163,15 +163,23 @@ def init_schema(conn: psycopg.Connection) -> None:
 
 
 # Which documents each use case searches. Uploads join the policy desk, as before Phase 2.
-CORPORA = {"policy": ("handbook", "acme", "upload"), "ops": ("ops",), "filings": ("filings",)}
+# Globex (a second tenant) joins the policy desk too; row-level security keeps the tenants apart.
+CORPORA = {"policy": ("handbook", "acme", "upload", "globex"), "ops": ("ops",), "filings": ("filings",)}
 
 
-def corpus_docs(conn, corpus: str) -> list[str] | None:
-    """The slugs of a corpus ("all": None, meaning every document)."""
-    if corpus == "all" or corpus not in CORPORA:
+def corpus_docs(conn, corpus: str, planted: str = "off") -> list[str] | None:
+    """The slugs of a corpus ("all": None, meaning every document). The planted attack pages
+    (source "attack") join the policy desk only when `planted` is on."""
+    if corpus not in CORPORA and corpus != "all":
         return None
+    sources = [s for c in (CORPORA if corpus == "all" else {corpus: CORPORA[corpus]}).values() for s in c]
+    sources += ["upload"] if corpus == "all" else []
+    if planted == "on" and corpus in ("policy", "all"):
+        sources.append("attack")
+    if corpus == "all" and planted != "on":
+        return [r[0] for r in conn.execute("SELECT slug FROM documents WHERE source <> 'attack' ORDER BY id")]
     return [r[0] for r in conn.execute("SELECT slug FROM documents WHERE source = ANY(%s) ORDER BY id",
-                                       (list(CORPORA[corpus]),)).fetchall()]
+                                       (sources,)).fetchall()]
 
 
 def upsert_document(conn, slug, title, url, content, source="handbook", kind="md", meta=None) -> int:

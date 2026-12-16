@@ -28,3 +28,18 @@ rules:
   - match: people-group__anti-harassment
     groups: [all-staff, contractors]
     why: Applies to contractors too
+  # Phase 4: a second tenant, a PII case file, a record to erase, and planted attack pages.
+  - match: globex__salary-bands
+    tenant: globex
+    groups: [hr-confidential]
+    why: Globex HR only
+  - match: globex__*
+    tenant: globex
+    groups: [all-staff]
+    why: Globex tenant data
+  - match: acme__investigation-case-12
+    groups: [hr-confidential, managers]
+    why: Investigation outcome for HR and people managers; HR holds the identities
+  - match: acme__relocation-request-*
+    groups: [hr-confidential]
+    why: Personal HR record

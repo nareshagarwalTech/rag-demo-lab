@@ -39,7 +39,7 @@ def main() -> None:
     done_keys = set()
     for label, opts in configs():
         cfg = ConfigIn(**opts).to_config()
-        docs = corpus_docs(conn, cfg.corpus)
+        docs = corpus_docs(conn, cfg.corpus, cfg.planted)
         tag = (cfg.index_key, cfg.corpus)
         if tag not in done_keys:
             t = time.time()

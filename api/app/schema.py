@@ -5,6 +5,7 @@ from __future__ import annotations
 from .config import RunConfig
 from .retrieval import ContextBuilder, QueryTransformer, Reranker, Retriever
 from .generation import Generator, PromptBuilder
+from .guards import OutputGuard, PassageGuard, RequestGuard
 from .stages import (AccessFilter, Chunker, MarkdownParser, OllamaEmbedder,
                      Option)
 
@@ -16,15 +17,20 @@ PIPELINE = (
     ("index", None, "Index", "ingest", "Postgres: pgvector for vectors, full-text for keywords; each chunk keeps "
                                       "its access labels"),
     ("access", AccessFilter, "Access", "query", "The persona's tenant and groups; no identity is refused here"),
+    ("request", RequestGuard, "Request guards", "query", "Size limits, then the answer cache (shared or scoped "
+                                                        "by tenant and groups)"),
     ("transform", QueryTransformer, "Transform question", "query", "Condense, rewrite, expand or route the question"),
     ("embed_query", OllamaEmbedder, "Embed question", "query", "The question as a vector, same model as the index"),
     ("retrieve", Retriever, "Retrieve", "query", "Candidates by vector, keyword or SPLADE, fused; only among chunks "
                                                  "the persona may read"),
     ("rerank", Reranker, "Rerank", "query", "Re-order candidates by reading question and passage together"),
     ("assemble", ContextBuilder, "Assemble", "query", "Pick, expand, compress and order the passages"),
+    ("guard", PassageGuard, "Guard passages", "query", "Drop passages that carry instructions; mask names, emails "
+                                                       "and phone numbers; planted attack pages"),
     ("prompt", PromptBuilder, "Prompt", "query", "Template, token budget and refusal threshold: the exact request "
                                                  "the model reads (see the Prompt X-ray)"),
     ("generate", Generator, "Generate + cite", "query", "The model answers, cites its sources, as text or JSON"),
+    ("check", OutputGuard, "Check output", "query", "Strip unsafe links and markup; block a leaked canary"),
 )
 
 

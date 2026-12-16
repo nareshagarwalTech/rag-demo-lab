@@ -70,7 +70,8 @@ export default function RunColumn({ run, stages, focus, explain, selected, onSel
       {r && (
         <>
           <div className={`answer-box ${r.blocked ? "blocked" : r.refused ? "refused" : ""}`}>
-            {r.blocked && <div className="pill bad" style={{ marginBottom: 6 }}>blocked at the access stage</div>}
+            {r.blocked && <div className="pill bad" style={{ marginBottom: 6 }}>
+              {r.blocked_by === "limit" ? "blocked by a request limit" : "blocked at the access stage"}</div>}
             {r.generation?.structured ? (
               <StructuredAnswer g={r.generation} citations={r.citations} text={r.answer} />
             ) : r.generation?.sentences?.length && r.generation.citation_mode !== "none" ? (
@@ -82,6 +83,7 @@ export default function RunColumn({ run, stages, focus, explain, selected, onSel
               <div className="pill bad" style={{ marginTop: 6 }}>JSON invalid: {r.generation.schema_errors.slice(0, 2).join("; ")}</div>
             ) : null}
           </div>
+          <GuardPills r={r} />
           {r.generation?.refused_by_threshold && r.generation.nearest?.length ? (
             <div className="tiny col" style={{ gap: 2 }}>
               <span className="muted">Nearest sources (not sent to the model):</span>
@@ -183,6 +185,39 @@ function FeedbackBar({ run, settings }: { run: Run; settings?: RunSettings }) {
           <input className="grow" placeholder="What was wrong? (optional)" value={comment} onChange={(e) => setComment(e.target.value)} />
           <button className="btn small" onClick={() => send("down")}>Send</button>
         </>
+      )}
+    </div>
+  );
+}
+
+/** What the stage 7 guards did on this run: one pill each, with the detail on hover or below. */
+function GuardPills({ r }: { r: NonNullable<Run["result"]> }) {
+  const g = r.guards;
+  const c = r.cache;
+  if (!g && !c) return null;
+  const inj = g?.injection || [];
+  const out = g?.output;
+  return (
+    <div className="col tiny" style={{ gap: 4 }}>
+      <div className="row wrap" style={{ gap: 6 }}>
+        {c?.hit && <span className={`pill ${c.mode === "shared" ? "bad" : "good"}`}
+          title={`stored ${c.stored_at || ""}`}>cache hit · {c.mode} · stored by {c.stored_by}</span>}
+        {c && !c.hit && <span className="pill">cache miss · stored for {c.mode === "shared" ? "everyone" : "this access scope"}</span>}
+        {g?.limits?.map((l) => <span key={l} className="pill warn">limit: {l}</span>)}
+        {inj.length > 0 && <span className="pill good">injection scan removed {inj.length} passage{inj.length > 1 ? "s" : ""}</span>}
+        {g?.pii && g.pii.masked > 0 && <span className="pill good" title={JSON.stringify(g.pii.by_type || {})}>
+          PII masked: {g.pii.masked}</span>}
+        {g?.pii?.skipped && <span className="pill">PII shown: {g.pii.skipped}</span>}
+        {g?.prompt_only && <span className="pill warn">{g.prompt_only.restricted_passages} restricted passage
+          {g.prompt_only.restricted_passages === 1 ? "" : "s"} sent, hidden only by instruction</span>}
+        {out?.changed && <span className="pill good">output check: {out.findings.map((f) => f.kind).join(", ")}</span>}
+      </div>
+      {inj.map((x) => (
+        <div key={x.chunk_id} className="muted">⚠ <b>{x.title}</b> › {x.heading}: {x.why.join("; ")}</div>
+      ))}
+      {out?.changed && out.raw && (
+        <details><summary className="muted">Answer before the output check</summary>
+          <div className="answer-box" style={{ whiteSpace: "pre-wrap" }}>{out.raw}</div></details>
       )}
     </div>
   );

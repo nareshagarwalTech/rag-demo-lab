@@ -47,7 +47,7 @@ def retrieval_eval(cfg: RunConfig, gs: dict, docs: list[str] | None = None,
     """Retrieval metrics over the golden set's answerable questions that have evidence quotes."""
     progress = progress or (lambda _: None)
     conn = connect()
-    if not index_status(conn, cfg, docs or corpus_docs(conn, cfg.corpus))["ready"]:
+    if not index_status(conn, cfg, docs or corpus_docs(conn, cfg.corpus, cfg.planted))["ready"]:
         raise RuntimeError(f"index {cfg.index_key} is not built")
     retriever = Retriever(conn, OllamaEmbedder(cfg.embed_model), persona)
     qs = [g for g in gs["questions"] if g["answerable"] and g["evidence"]]

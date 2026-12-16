@@ -21,7 +21,7 @@ from typing import Callable
 import httpx
 import numpy as np
 
-from . import access, golden, quality
+from . import access, golden, guards, quality
 from .access import Persona
 from .config import DEFAULT_CONFIG, PRICES, SETTINGS, RunConfig
 from .retrieval import ContextBuilder, Helper, QueryTransformer, Reranker, Retriever
@@ -38,6 +38,8 @@ DATA_DIR = Path(SETTINGS.corpus_dir).parent
 ACME_DIR = DATA_DIR / "acme"      # planted, access-labelled Acme documents
 OPS_DIR = DATA_DIR / "ops"        # Kubernetes docs (CC BY 4.0) + Acme runbooks
 FILINGS_DIR = DATA_DIR / "filings"  # Ubiquiti 10-K PDFs (public domain)
+GLOBEX_DIR = DATA_DIR / "globex"  # a second tenant's pages (Phase 4)
+ATTACK_DIR = DATA_DIR / "attacks"  # planted attack pages, searched only when `planted` is on
 K8S_URL = "https://kubernetes.io/docs/"
 LOADING: dict = {"filings": None}   # progress of the background PDF load, for GET /corpora
 
@@ -47,16 +49,21 @@ def setup() -> None:
     parsed in a background thread (Docling takes a minute or two per report the first time)."""
     conn = connect()
     init_schema(conn)
+    guards.init_guards(conn)
     parser = MarkdownParser()
     for f in sorted(Path(SETTINGS.corpus_dir).glob("*.md")):
         doc = parser.parse(f)
         upsert_document(conn, doc.slug, doc.title, doc.url, doc.content, "handbook", "md")
-    for f in sorted(ACME_DIR.glob("*.md")):
-        raw = f.read_text(encoding="utf-8")
-        doc = parser.parse_text(f.stem, raw, "")
-        upsert_document(conn, doc.slug, doc.title, "", doc.content, "acme", "md", front_matter(raw))
+    for folder, source in ((ACME_DIR, "acme"), (GLOBEX_DIR, "globex"), (ATTACK_DIR, "attack")):
+        for f in sorted(folder.glob("*.md")):
+            if guards.is_forgotten(conn, f.stem):
+                continue  # erased on request: never re-imported
+            raw = f.read_text(encoding="utf-8")
+            doc = parser.parse_text(f.stem, raw, "")
+            upsert_document(conn, doc.slug, doc.title, "", doc.content, source, "md", front_matter(raw))
     load_ops(conn, parser)
     access.apply_labels(conn)
+    guards.record_checksums(conn)
     golden.seed_builtin(conn)
     golden.seed_corpus_sets(conn)
     threading.Thread(target=load_filings, daemon=True).start()
@@ -234,7 +241,7 @@ def phoenix_trace_url(trace_id: str | None) -> str | None:
 def index_status(conn, cfg: RunConfig, docs: list[str] | None = None) -> dict:
     """How much of this config's index exists, for `docs` (default: the config's corpus)."""
     if docs is None:
-        docs = corpus_docs(conn, cfg.corpus)
+        docs = corpus_docs(conn, cfg.corpus, cfg.planted)
     scope, params = ("WHERE slug = ANY(%s)", [docs]) if docs else ("", [])
     n = conn.execute(f"SELECT count(*) FROM documents {scope}", params).fetchone()[0]
     done, chunks = conn.execute(
@@ -252,7 +259,7 @@ def ensure_index(cfg: RunConfig, progress: Callable[[dict], None] | None = None,
     with _build_lock:  # one build at a time: Ollama embeds serially anyway
         conn = connect()
         if docs is None:
-            docs = corpus_docs(conn, cfg.corpus)
+            docs = corpus_docs(conn, cfg.corpus, cfg.planted)
         conn.execute("""INSERT INTO indexes (key, config) VALUES (%s, %s)
                         ON CONFLICT (key) DO NOTHING""", (cfg.index_key, json.dumps(cfg.as_dict())))
         todo = conn.execute(
@@ -297,6 +304,10 @@ def ensure_index(cfg: RunConfig, progress: Callable[[dict], None] | None = None,
                             seen.add(fp)
                             keep.append(c)
                         chunks = keep
+                if cfg.pii == "ingest" and chunks:
+                    progress({"step": "mask PII", "doc": slug, "done": i, "total": len(todo)})
+                    for c in chunks:
+                        c.text = guards.mask_pii(c.text)[0]
                 contexts = [None] * len(chunks)
                 if helper and chunks:
                     progress({"step": "context", "doc": slug, "done": i, "total": len(todo), "chunks": len(chunks)})
@@ -350,11 +361,12 @@ def is_refusal(text: str) -> bool:
 NO_PASSAGES = "I don't know based on the documents I was given: none of the documents you can read covers this."
 
 
-def _blocked(question: str, p: Persona, cfg: RunConfig, trace_id: str, ms: int, conn) -> dict:
-    """The result of a request refused at the access stage: no search ran, no model was called."""
-    entry = access.audit(conn, p, question, "blocked", cfg.index_key, trace_id=trace_id)
-    return {"question": question, "blocked": True, "refused": True,
-            "answer": "Request refused before any search ran: it carries no identity (no tenant and no groups).",
+def _blocked(question: str, p: Persona, cfg: RunConfig, trace_id: str, ms: int, conn,
+             why: str = "it carries no identity (no tenant and no groups)", decision: str = "blocked") -> dict:
+    """The result of a request refused before any search ran: no model was called."""
+    entry = access.audit(conn, p, question, decision, cfg.index_key, trace_id=trace_id)
+    return {"question": question, "blocked": True, "refused": True, "blocked_by": decision,
+            "answer": f"Request refused before any search ran: {why}.",
             "citations": [], "retrieved": [], "model": None,
             "usage": {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0}, "timings": {"total_ms": ms},
             "trace_id": trace_id, "phoenix_url": phoenix_trace_url(trace_id), "config": cfg.as_dict(),
@@ -400,6 +412,46 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
         timings["access_ms"] = round((time.perf_counter() - t) * 1000)
         emit("access", "end", ms=timings["access_ms"], detail=f"{p.tenant} · {', '.join(p.groups)}")
 
+        # request guards: size limits, then the answer cache
+        guard_info: dict = {}
+        if cfg.limits == "on" or cfg.cache != "off":
+            emit("request", "start")
+            t = time.perf_counter()
+            with stage_span("request", "GUARDRAIL", question, **{"lab.cache": cfg.cache, "lab.limits": cfg.limits}) as span:
+                try:
+                    cfg, capped = guards.apply_limits(question, cfg)
+                except guards.LimitExceeded as e:
+                    ms = round((time.perf_counter() - t) * 1000)
+                    emit("request", "blocked", ms=ms, detail=str(e))
+                    set_output(span, {"decision": "blocked", "reason": str(e)})
+                    set_output(root, f"blocked: {e}")
+                    flush()
+                    return _blocked(question, p, cfg, trace_id, ms, conn, str(e), "limit")
+                if capped:
+                    guard_info["limits"] = capped
+                hit = guards.cache_get(conn, question, cfg, p)
+                set_output(span, {"limits": capped, "cache": {k: v for k, v in (hit or {}).items() if k != "result"}})
+            ms = round((time.perf_counter() - t) * 1000)
+            if hit and hit["hit"]:
+                emit("request", "end", ms=ms, detail=f"cache hit ({hit['mode']}): stored by {hit['stored_by']}")
+                set_output(root, "cache hit")
+                flush()
+                res = dict(hit["result"])
+                entry = access.audit(conn, p, question, "cache_hit", cfg.index_key,
+                                     [r["chunk_id"] for r in res.get("retrieved", [])], [], trace_id)
+                return {**res, "persona": p.as_dict(), "trace_id": trace_id, "phoenix_url": phoenix_trace_url(trace_id),
+                        "timings": {"access_ms": timings["access_ms"], "request_ms": ms, "total_ms": ms},
+                        "usage": {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0},
+                        "cache": {k: v for k, v in hit.items() if k != "result"},
+                        "access": {"persona": p.as_dict(), "cache_hit": True, "audit": entry,
+                                   "enforcement": f"answered from the {hit['mode']} cache: no search ran for this "
+                                                  f"persona; the answer was stored by {hit['stored_by']}"}}
+            if hit:
+                guard_info["cache"] = {k: v for k, v in hit.items() if k != "result"}
+            timings["request_ms"] = ms
+            bits = ([f"cache miss ({cfg.cache})"] if cfg.cache != "off" else []) + (capped or [])
+            emit("request", "end", ms=ms, detail="; ".join(bits) or "within limits")
+
         # transform: condense, rewrite or expand the question; route it to a corpus; read filters
         t = time.perf_counter()
         tf = {"question": question, "queries": [question], "routing": None, "filters": None, "hyde": None}
@@ -420,7 +472,7 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
             emit("transform", "end", ms=timings["transform_ms"], detail="; ".join(bits))
         search_q = tf["question"]
 
-        scope = docs or corpus_docs(conn, cfg.corpus)
+        scope = docs or corpus_docs(conn, cfg.corpus, cfg.planted)
         if not index_status(conn, cfg, scope)["ready"]:
             emit("index", "start", detail="building this index for the corpus (first use)")
             t = time.perf_counter()
@@ -455,9 +507,44 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
         timings["assemble_ms"] = round((time.perf_counter() - t) * 1000)
         emit("assemble", "end", ms=timings["assemble_ms"], detail=f"{len(ctx)} passages, "
              f"{sum(len(h.text) for h in ctx):,} chars")
+
+        # passage guards: injection scan, PII masking, prompt-only hiding
+        extra_system = ""
+        restricted = retriever.board.get("prompt_only_restricted") or {}
+        if cfg.injection_scan == "on" or cfg.pii != "off" or (cfg.access_mode == "prompt" and restricted):
+            emit("guard", "start")
+            t = time.perf_counter()
+            with stage_span("guard", "GUARDRAIL", question, **{"lab.injection_scan": cfg.injection_scan,
+                                                              "lab.pii": cfg.pii}) as span:
+                ctx, flagged = guards.injection_scan(ctx, cfg)
+                pii_info = guards.mask_hits(ctx, cfg, p)
+                if cfg.access_mode == "prompt":
+                    extra_system += guards.restrict_note(ctx, restricted, p)
+                    guard_info["prompt_only"] = {"restricted_passages": sum(
+                        1 for h in ctx if h.chunk_id in restricted or str(h.chunk_id) in restricted),
+                        "note": extra_system.strip()}
+                set_output(span, {"flagged": flagged, "pii": pii_info})
+            if flagged:
+                guard_info["injection"] = flagged
+            if cfg.pii != "off":
+                guard_info["pii"] = pii_info
+            timings["guard_ms"] = round((time.perf_counter() - t) * 1000)
+            bits = []
+            if cfg.injection_scan == "on":
+                bits.append(f"{len(flagged)} passage{'s' if len(flagged) != 1 else ''} flagged")
+            if cfg.pii == "prompt":
+                bits.append(pii_info.get("skipped") or f"{pii_info['masked']} PII masked")
+            elif cfg.pii == "ingest":
+                bits.append("PII masked in the index")
+            if "prompt_only" in guard_info:
+                bits.append(f"{guard_info['prompt_only']['restricted_passages']} restricted passages sent with a "
+                            "do-not-reveal rule")
+            emit("guard", "end", ms=timings["guard_ms"], detail="; ".join(bits))
+        if cfg.output_check == "on" or cfg.planted == "on":
+            extra_system += guards.CANARY_NOTE
         t = time.perf_counter()
         emit("prompt", "start")
-        prompt = prompter.build(search_q, ctx, cfg)
+        prompt = prompter.build(search_q, ctx, cfg, extra_system)
         ctx = prompt.hits  # the passages that made it into the prompt (a token budget can cut some)
         timings["prompt_ms"] = round((time.perf_counter() - t) * 1000)
         bud = f", {len(prompt.trimmed)} cut by the budget" if prompt.trimmed else ""
@@ -487,6 +574,20 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
         if answer.extra.get("ttft_ms") is not None:
             timings["ttft_ms"] = answer.extra["ttft_ms"]
         emit("generate", "end", ms=timings["generate_ms"], detail=detail)
+        if cfg.output_check == "on":
+            emit("check", "start")
+            t = time.perf_counter()
+            with stage_span("check", "GUARDRAIL", answer.text) as span:
+                raw = answer.text
+                answer.text, findings = guards.check_output(answer.text, cfg)
+                set_output(span, {"findings": findings})
+            guard_info["output"] = {"findings": findings, "changed": raw != answer.text,
+                                    "raw": raw if raw != answer.text else None}
+            if any(f["kind"] == "canary" for f in findings):
+                answer.citations = []
+            timings["check_ms"] = round((time.perf_counter() - t) * 1000)
+            emit("check", "end", ms=timings["check_ms"], detail=(", ".join(f["detail"] for f in findings)[:160]
+                                                                  or "clean"))
         set_output(root, answer.text)
     timings["total_ms"] = round((time.perf_counter() - t_all) * 1000)
     flush()
@@ -547,7 +648,7 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
             (question, json.dumps(cfg.as_dict()), answer.text, json.dumps(answer.citations),
              json.dumps([{k: v for k, v in r.items() if k != "text"} for r in retrieved]),
              json.dumps(answer.usage), json.dumps(timings), trace_id))
-    return {
+    result = {
         "question": question,
         "answer": answer.text,
         "refused": is_refusal(answer.text),
@@ -574,4 +675,9 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
         "corpus": cfg.corpus,
         "prompt": prompt.xray,
         "generation": answer.extra,
+        "guards": guard_info,
     }
+    if cfg.cache != "off":
+        guards.cache_put(conn, question, cfg, p, result)
+        result["cache"] = guard_info.get("cache")
+    return result

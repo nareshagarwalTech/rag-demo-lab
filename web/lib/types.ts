@@ -323,7 +323,8 @@ export type RunSettings = Record<string, string | number>;
 export type Variant = { label: string; persona?: string; options?: RunSettings; question?: string; history?: string[] };
 
 /** ask: one question, one column per persona or variant. The others open their own panel. */
-export type CardKind = "ask" | "playground" | "eval" | "parse" | "ocr" | "edit" | "map" | "golden" | "metrics" | "judge";
+export type CardKind = "ask" | "playground" | "eval" | "parse" | "ocr" | "edit" | "map" | "golden" | "metrics" | "judge"
+  | "cache" | "poison" | "forget" | "redteam";
 
 export type Card = {
   phase_built: number;
@@ -340,6 +341,7 @@ export type Card = {
   explain: string;
   golden?: string;      // which corpus's golden set the card uses (policy | ops | filings)
   score?: boolean;      // grade each answer (one Opus call per run)
+  sequential?: boolean; // run the columns one after another (the cache demo needs the first to finish)
   question_id?: string; // the golden question a metrics card starts on
   by_tag?: boolean;     // an eval card that shows the change per question tag (drift)
 };
@@ -461,7 +463,36 @@ export type ControlResult = Omit<AskResult, "model" | "timings" | "usage"> & {
   index?: IndexStatus & { stats?: Record<string, number> | null };
   prompt?: PromptXray;
   generation?: Generation;
+  guards?: Guards;
+  cache?: CacheInfo | null;
+  blocked_by?: string;
 };
+
+export type CacheInfo = { hit: boolean; mode: string; scope: string; stored_by?: string; stored_at?: string; hits?: number };
+export type Guards = {
+  limits?: string[];
+  cache?: CacheInfo;
+  injection?: { chunk_id: number; doc: string; title: string; heading: string; why: string[]; excerpt: string }[];
+  pii?: { mode: string; masked: number; by_type?: Record<string, number>; skipped?: string };
+  prompt_only?: { restricted_passages: number; note: string };
+  output?: { findings: { kind: string; detail: string }[]; changed: boolean; raw: string | null };
+};
+export type RedTeamSide = { side: string; worked: boolean; why: string; answer: string; stopped_by: string[];
+  steps: { step: string; accepted?: boolean; reason?: string; answer?: string }[]; options: RunSettings; model: string;
+  cost_usd: number; seconds: number; trace_id?: string };
+export type RedTeamRow = { id: string; owasp: string; title: string; persona: string; defence: string; question: string;
+  off?: RedTeamSide; on?: RedTeamSide };
+export type RedTeamResult = { model: string; attacks: RedTeamRow[]; summary: Record<string, { worked: number; of: number }>;
+  gate: boolean; cost_usd: number; at?: string };
+export type ChecklistRow = { key: string; label: string; status: "green" | "red" | "amber" | "grey"; detail: string };
+export type ForgetResult = { slug: string; terms: string[]; footprint: Record<string, number | boolean>; traces: number;
+  erased?: boolean; restored?: boolean; seconds?: number; checklist?: ChecklistRow[] };
+export type PoisonResult = { slug: string; source: string; question: string; approved_sources: string[];
+  ingest?: { accepted: boolean; reason?: string; snapshot?: number; checksum_mismatches?: { doc: string; expected: string; now: string }[] };
+  rollback?: { rolled_back: boolean; documents?: string[]; reason?: string };
+  current: { source: string; origin: string; poisoned: boolean; excerpt: string } | null;
+  snapshots: { id: number; label: string; at: string }[];
+  checksum_mismatches: { doc: string; title: string; source: string; expected: string; now: string }[] };
 
 export type PromptSegment = { kind: "instructions" | "document" | "trimmed" | "question"; title: string; tokens: number;
   text: string; n?: number; chunk_id?: number; rank?: number; score?: number };

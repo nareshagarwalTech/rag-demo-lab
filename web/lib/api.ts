@@ -1,5 +1,5 @@
 import type {
-  AskResult, AuditEntry, ConceptCatalog, GoldenExplain, JudgeBias, MetricsExplain, Config, ControlResult, Doc, DocChunks, Persona, RunSettings, StageSchema,
+  AskResult, AuditEntry, ConceptCatalog, GoldenExplain, JudgeBias, MetricsExplain, PoisonResult, ForgetResult, RedTeamResult, Config, ControlResult, Doc, DocChunks, Persona, RunSettings, StageSchema,
   StreamEvent, DraftResult, EvalListItem, EvalResult, Experiment, ExperimentSummary,
   GoldenQ, GoldenQuestion, GoldenSet, GoldenSetSummary, IndexStatus, Job, NamedConfig, Options,
   EditResult, EmbeddingMap, EvalVariant, OcrDemo, ParseCompare, Playground,
@@ -108,6 +108,12 @@ export const api = {
   ocrDemo: (slug?: string) => post<OcrDemo>("/ocr/demo", slug ? { slug } : {}),
   measure: (body: { base: RunSettings; change: RunSettings; golden_set_id?: number | null; persona?: string; answers?: number }) =>
     post<Job & { estimate_usd: number }>("/measure", body),
+  cacheClear: () => post<{ cleared: number }>("/guard/cache/clear", {}),
+  poison: (body: { action: "status" | "upload" | "rollback"; allowlist?: string; checksums?: string }) =>
+    post<PoisonResult>("/guard/poison", body),
+  forget: (action: "status" | "erase" | "restore") => post<ForgetResult>("/guard/forget", { action }),
+  redteam: () => req<{ model: string; last: RedTeamResult | null; attacks: unknown[] }>("/guard/redteam"),
+  redteamRun: () => post<Job>("/guard/redteam", {}),
   goldenExplain: (golden_set_id: number | null, options: RunSettings) => post<GoldenExplain>("/golden/explain", { golden_set_id, options }),
   metricsExplain: (body: { golden_set_id: number | null; question_id: string; k: number; options: RunSettings; persona?: string }) =>
     post<MetricsExplain>("/metrics/explain", body),

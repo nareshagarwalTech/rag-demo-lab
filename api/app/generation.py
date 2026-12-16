@@ -105,7 +105,7 @@ class PromptBuilder:
                type="float", min=0.0, max=1.0, step=0.05),
     )
 
-    def build(self, question: str, hits: list[Hit], cfg: RunConfig) -> Prompt:
+    def build(self, question: str, hits: list[Hit], cfg: RunConfig, extra_system: str = "") -> Prompt:
         with stage_span("prompt", "CHAIN", question, **{"lab.prompt_template": cfg.prompt_template,
                                                         "lab.context_budget": cfg.context_budget}) as span:
             kept, trimmed = list(hits), []
@@ -132,6 +132,7 @@ class PromptBuilder:
                     system += CITE_PROMPT
                 if cfg.output_format == "json":
                     system += JSON_NOTE
+                system += extra_system  # guards: a do-not-reveal rule (prompt-only hiding), the canary
 
             def title(h):
                 return f"{h.doc_title} › {h.heading}" if h.heading else h.doc_title

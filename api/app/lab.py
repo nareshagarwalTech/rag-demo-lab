@@ -106,7 +106,7 @@ def embedding_map(req: MapReq):
     Chunks the persona may not read are flagged, so the map can grey them out."""
     cfg = _cfg(req.options)
     conn = connect()
-    scope = corpus_docs(conn, cfg.corpus)
+    scope = corpus_docs(conn, cfg.corpus, cfg.planted)
     if not index_status(conn, cfg, scope)["ready"]:
         ensure_index(cfg, None, scope)
     rows = conn.execute(
