@@ -76,6 +76,10 @@ def main() -> None:
         r = j.get("result") or {}
         print(f"graph   themes {mode:6} {r.get('nodes_total', '?')} nodes, {r.get('communities_total', '?')} communities, "
               f"index cost ${r.get('index_cost_usd', 0):.2f} {j['status']} {time.monotonic() - t:6.1f}s", flush=True)
+    t = time.time()  # stage 8: the SciFact HNSW index the tuning card starts on (built once, then reused)
+    r = httpx.post("http://localhost:8000/scale/live/hnsw", json={"m": 16, "ef_construction": 64, "ef_search": 40},
+                   timeout=300).json()
+    print(f"scifact HNSW m16 efc64 recall {r.get('recall')} {time.time() - t:6.1f}s", flush=True)
     print(f"warm in {time.time() - t0:.0f}s", flush=True)
 
 

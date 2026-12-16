@@ -1,5 +1,5 @@
 import type {
-  Scorecard,
+  Scorecard, Preset, Tour, Measured, LiveHnsw, QuantRow, IndexRow, LiveShards, Alias, CostBoard,
   AskResult, AuditEntry, ConceptCatalog, GoldenExplain, JudgeBias, MetricsExplain, PoisonResult, ForgetResult, RedTeamResult, Config, ControlResult, Doc, DocChunks, Persona, RunSettings, StageSchema,
   StreamEvent, DraftResult, EvalListItem, EvalResult, Experiment, ExperimentSummary,
   GoldenQ, GoldenQuestion, GoldenSet, GoldenSetSummary, IndexStatus, Job, NamedConfig, Options,
@@ -119,6 +119,20 @@ export const api = {
                          last: Scorecard | null }>("/patterns/scorecard"),
   scorecardRun: (patterns?: string[]) => post<Job>("/patterns/scorecard", { patterns: patterns || null }),
   graphBuild: (body: { corpus: string; persona: string; mode: string }) => post<Job>("/graph/build", body),
+  // Phase 6: scale and FinOps
+  presets: () => req<Record<string, Preset>>("/presets"),
+  tours: () => req<Record<string, Tour>>("/tours"),
+  measured: () => req<Measured>("/scale/results"),
+  liveHnsw: (body: { m: number; ef_construction: number; ef_search: number }) => post<LiveHnsw>("/scale/live/hnsw", body),
+  liveQuant: (candidates = 40) => post<{ n: number; types: QuantRow[] }>(`/scale/live/quant?candidates=${candidates}`, {}),
+  liveIndexes: (nprobe = 8) => post<{ n: number; nprobe: number; indexes: IndexRow[] }>(`/scale/live/indexes?nprobe=${nprobe}`, {}),
+  liveShards: () => post<LiveShards>("/scale/live/shards", {}),
+  loadtest: (body: { users: number; seconds: number; mode: string }) => post<Job>("/scale/loadtest", body),
+  alias: () => req<Alias>("/scale/alias"),
+  bluegreen: (embed_model: string) => post<Job>("/scale/bluegreen", { embed_model }),
+  cost: () => req<CostBoard>("/scale/cost"),
+  costSample: (preset: string) => post<Job>(`/scale/cost/sample?preset=${encodeURIComponent(preset)}`, {}),
+  routingBatch: (on: boolean) => post<Job>(`/scale/routing?model_routing=${on ? "on" : "off"}`, {}),
   goldenExplain: (golden_set_id: number | null, options: RunSettings) => post<GoldenExplain>("/golden/explain", { golden_set_id, options }),
   metricsExplain: (body: { golden_set_id: number | null; question_id: string; k: number; options: RunSettings; persona?: string }) =>
     post<MetricsExplain>("/metrics/explain", body),

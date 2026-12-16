@@ -1,0 +1,57 @@
+{
+ "n": 1000000,
+ "engine": "faiss 1.16.1 (exact scans, so only quantization differs)",
+ "types": [
+  {
+   "type": "float32",
+   "bytes_per_vector": 1024,
+   "memory_mb": 976.6,
+   "recall": 1.0,
+   "p50_ms": 89.093,
+   "p95_ms": 90.259,
+   "mean_ms": 89.233,
+   "rescored": null
+  },
+  {
+   "type": "int8 (scalar quantization)",
+   "bytes_per_vector": 256,
+   "memory_mb": 244.1,
+   "recall": 0.9743,
+   "p50_ms": 30.08,
+   "p95_ms": 30.524,
+   "mean_ms": 30.073,
+   "rescored": {
+    "candidates": 40,
+    "recall": 1.0,
+    "p50_ms": 30.466,
+    "p95_ms": 31.305,
+    "mean_ms": 30.431
+   }
+  },
+  {
+   "type": "binary (1 bit per dimension)",
+   "bytes_per_vector": 32,
+   "memory_mb": 30.5,
+   "recall": 0.1687,
+   "p50_ms": 1.456,
+   "p95_ms": 1.493,
+   "mean_ms": 1.474,
+   "rescored": {
+    "candidates": 100,
+    "recall": 0.5897,
+    "p50_ms": 1.549,
+    "p95_ms": 1.579,
+    "mean_ms": 1.552
+   }
+  }
+ ],
+ "machine": {
+  "instance_type": "r7i.4xlarge",
+  "cpus": 16,
+  "python": "3.12.3"
+ },
+ "dim": 256,
+ "queries": 300,
+ "k": 10,
+ "saved_at": "2026-12-16T14:09:33Z"
+}

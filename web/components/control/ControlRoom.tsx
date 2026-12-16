@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, askStream, fmtUsd } from "@/lib/api";
-import type { Concept, ConceptCatalog, InspectorTab, Persona, RunSettings, StageSchema, StreamEvent, Variant } from "@/lib/types";
+import type { Concept, ConceptCatalog, InspectorTab, Persona, Preset, RunSettings, StageSchema, StreamEvent, Tour, Variant } from "@/lib/types";
+import { BlueGreenPanel, CostPanel, HnswPanel, IndexesPanel, LoadTestPanel, QuantPanel, RoutingPanel, ShardsPanel } from "./Stage8Panels";
 import { EditPanel, EvalPanel, OcrPanel, ParsePanel, PlaygroundPanel } from "./CardPanels";
 import Catalog from "./Catalog";
 import Inspector from "./Inspector";
@@ -12,11 +13,6 @@ import { ScorecardPanel } from "./Stage4Panels";
 import OptionsDrawer from "./OptionsDrawer";
 import RunColumn, { type Run, type StageState } from "./RunColumn";
 
-const PRESETS = [
-  { id: "poc", label: "POC", ready: true },
-  { id: "enterprise", label: "Enterprise (Phase 6)", ready: false },
-  { id: "hyperscale", label: "Hyperscale (Phase 6)", ready: false },
-];
 
 /** One screen for the whole demo: concept catalog (left), run area with the live pipeline
  *  strip (centre), options drawer built from the stage schemas (right), inspector (bottom). */
@@ -36,6 +32,9 @@ export default function ControlRoom() {
   const [settings, setSettings] = useState<RunSettings>({});
   const [explain, setExplain] = useState(false);
   const [preset, setPreset] = useState("poc");
+  const [presets, setPresets] = useState<Record<string, Preset>>({});
+  const [tours, setTours] = useState<Record<string, Tour>>({});
+  const [tour, setTour] = useState<{ id: string; step: number } | null>(null);
 
   const [runs, setRuns] = useState<Run[]>([]);
   const [selected, setSelected] = useState(0);
@@ -60,6 +59,8 @@ export default function ControlRoom() {
         setPersona(free?.personas?.[0] || p.default);
       })
       .catch((e) => setFatal((e as Error).message));
+    api.presets().then(setPresets).catch(() => undefined);
+    api.tours().then(setTours).catch(() => undefined);
   }, []);
 
   const byId = useMemo(() => new Map(personas.map((p) => [p.id, p])), [personas]);
@@ -73,7 +74,7 @@ export default function ControlRoom() {
     if (c && !k) return; // a concept without a live card yet: show what it will do, keep the run area as is
     const src = k || catalog?.free_run;
     if (!src) return;
-    const b = { ...defaults, ...(src.options || {}) };
+    const b = { ...defaults, ...(presets[preset]?.options || {}), ...(src.options || {}) };
     setBase(b);
     setSettings(b);
     setQuestion(src.question);
@@ -94,7 +95,23 @@ export default function ControlRoom() {
   const columns: Variant[] = card?.variants && kind !== "eval"
     ? card.variants.map((v) => ({ ...v, persona: v.persona || card.personas[0] || persona }))
     : who.map((pid) => ({ label: "", persona: pid }));
-  const asks = ["ask", "parse", "edit", "map", "cache", "poison", "forget"].includes(kind);
+  const asks = ["ask", "parse", "edit", "map", "cache", "poison", "forget", "routing", "bluegreen"].includes(kind);
+
+  const conceptById = (id: string) => catalog?.stages.flatMap((s) => s.concepts).find((c) => c.id === id) || null;
+  const choosePreset = (id: string) => {
+    setPreset(id);
+    const src = card || catalog?.free_run;
+    const b = { ...defaults, ...(presets[id]?.options || {}), ...(src?.options || {}) };
+    setBase(b);
+    setSettings(b);
+  };
+  const goTour = (id: string, step: number) => {
+    const t = tours[id];
+    if (!t || step < 0 || step >= t.stops.length) return;
+    setTour({ id, step });
+    pick(conceptById(t.stops[step].card));
+  };
+  const stop = tour ? tours[tour.id]?.stops[tour.step] : null;
 
   const run = async () => {
     if (!stages || !question.trim() || running) return;
@@ -185,15 +202,37 @@ export default function ControlRoom() {
         <label className="row small" style={{ cursor: "pointer" }} title="A short note on every panel, for audiences new to RAG">
           <input type="checkbox" style={{ width: "auto" }} checked={explain} onChange={(e) => setExplain(e.target.checked)} /> Explain
         </label>
-        <select value={preset} onChange={(e) => setPreset(e.target.value)} style={{ width: "auto" }} title="Maturity preset">
-          {PRESETS.map((p) => <option key={p.id} value={p.id} disabled={!p.ready}>{p.label}</option>)}
+        <select value={preset} onChange={(e) => choosePreset(e.target.value)} style={{ width: "auto" }}
+          title={presets[preset]?.summary || "Maturity preset: a whole set of options at once"}>
+          {(Object.keys(presets).length ? Object.entries(presets) : [["poc", { label: "POC" }] as const]).map(([id, p]) =>
+            <option key={id} value={id}>{p.label}</option>)}
         </select>
-        <button className="btn small ghost" disabled title="Guided tours arrive in Phase 6">Guided tour</button>
+        <select value={tour?.id || ""} onChange={(e) => (e.target.value ? goTour(e.target.value, 0) : setTour(null))}
+          style={{ width: "auto" }} title="A guided tour walks through a set of cards in order, with a line to say at each">
+          <option value="">Guided tour…</option>
+          {Object.entries(tours).map(([id, t]) => <option key={id} value={id}>{t.label} ({t.stops.length} stops)</option>)}
+        </select>
       </div>
-
       <Catalog catalog={catalog} selected={concept?.id ?? null} onPick={pick} />
 
       <div className="cr-center col">
+        {tour && stop && (
+          <div className="tour-bar row">
+            <span className="pill">{tours[tour.id].label} · stop {tour.step + 1} of {tours[tour.id].stops.length}</span>
+            <span className="grow" />
+            <span className="small tour-say">{stop.say}</span>
+            <button className="btn small ghost" disabled={tour.step === 0} onClick={() => goTour(tour.id, tour.step - 1)}>← Back</button>
+            <button className="btn small primary" disabled={tour.step + 1 >= tours[tour.id].stops.length}
+              onClick={() => goTour(tour.id, tour.step + 1)}>Next →</button>
+            <button className="btn small ghost" onClick={() => setTour(null)}>End tour</button>
+          </div>
+        )}
+        {preset !== "poc" && presets[preset] && (
+          <div className="tiny muted" >
+            <b>{presets[preset].label} preset</b>: {presets[preset].summary} The card&apos;s own options still win where they set the same thing.
+          </div>
+        )}
+
         {concept && (
           <div className="card card-pad col concept-card" style={{ gap: 6 }}>
             <div className="row">
@@ -228,6 +267,14 @@ export default function ControlRoom() {
         {card && kind === "poison" && <PoisonPanel />}
         {card && kind === "forget" && <ForgetPanel />}
         {card && kind === "redteam" && <RedTeamPanel />}
+        {card && kind === "hnsw" && <HnswPanel />}
+        {card && kind === "indexes" && <IndexesPanel />}
+        {card && kind === "quant" && <QuantPanel />}
+        {card && kind === "shards" && <ShardsPanel />}
+        {card && kind === "loadtest" && <LoadTestPanel />}
+        {card && kind === "bluegreen" && <BlueGreenPanel />}
+        {card && kind === "costdash" && <CostPanel />}
+        {card && kind === "routing" && <RoutingPanel />}
         {card && card.scorecard && concept && <ScorecardPanel cardId={concept.id} />}
 
         {asks && (

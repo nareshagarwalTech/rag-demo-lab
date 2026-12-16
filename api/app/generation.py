@@ -255,6 +255,9 @@ class Generator:
                choices=(("text", "Text"), ("json", "JSON (schema)"))),
         Option("stream", "Streaming", "Show tokens as they are written",
                choices=(("off", "Off"), ("on", "On"))),
+        Option("prompt_cache", "Prompt cache", "Mark the instructions and passages as a cacheable prefix. A repeat "
+               "within five minutes reads them at a tenth of the input price (Claude's prompt caching)",
+               choices=(("off", "Off"), ("on", "On"))),
     )
 
     def __init__(self, conn=None, helper=None):
@@ -264,9 +267,27 @@ class Generator:
 
     # -- model calls
 
+    @staticmethod
+    def _cacheable(p: Prompt) -> tuple[list, list]:
+        """The prompt with cache breakpoints: after the instructions and after the last passage, so a
+        repeat (same passages, any question) reads that prefix from Claude's prompt cache."""
+        system = [{"type": "text", "text": p.system, "cache_control": {"type": "ephemeral"}}]
+        content = [dict(b) for b in p.content]
+        if len(content) == 1 and content[0].get("type") == "text":
+            text = content[0]["text"]
+            for sep in ("\n\n<question>", "\n\nQuestion: "):
+                i = text.rfind(sep)
+                if i > 0:
+                    content = [{"type": "text", "text": text[:i]}, {"type": "text", "text": text[i + 2:]}]
+                    break
+        if len(content) > 1:
+            content[-2] = {**content[-2], "cache_control": {"type": "ephemeral"}}
+        return system, content
+
     def _claude(self, p: Prompt, cfg: RunConfig, emit) -> tuple[str, list, dict, str, str, float | None]:
-        kw = {"model": cfg.model, "max_tokens": 16000, "system": p.system,
-              "messages": [{"role": "user", "content": p.content}],
+        system, content = self._cacheable(p) if cfg.prompt_cache == "on" else (p.system, p.content)
+        kw = {"model": cfg.model, "max_tokens": 16000, "system": system,
+              "messages": [{"role": "user", "content": content}],
               "output_config": {"effort": cfg.effort, **({"format": {"type": "json_schema", "schema": ANSWER_SCHEMA}}
                                                           if cfg.output_format == "json" else {})},
               **fallback_kwargs(cfg.model)}
@@ -283,8 +304,15 @@ class Generator:
         if resp.stop_reason == "refusal":
             raise RuntimeError(f"Claude declined: {getattr(resp, 'stop_details', None)}")
         inp, out = resp.usage.input_tokens, resp.usage.output_tokens
+        cw = getattr(resp.usage, "cache_creation_input_tokens", 0) or 0
+        cr = getattr(resp.usage, "cache_read_input_tokens", 0) or 0
         pin, pout = PRICES.get(resp.model, PRICES.get(cfg.model, (0, 0)))
-        usage = {"input_tokens": inp, "output_tokens": out, "cost_usd": round(inp * pin / 1e6 + out * pout / 1e6, 6)}
+        # cache writes cost 1.25x the input price, cache reads 0.1x
+        cost = (inp + cw * 1.25 + cr * 0.1) * pin / 1e6 + out * pout / 1e6
+        usage = {"input_tokens": inp, "output_tokens": out, "cost_usd": round(cost, 6)}
+        if cfg.prompt_cache == "on":
+            usage.update({"cache_write_tokens": cw, "cache_read_tokens": cr,
+                          "cache_saved_usd": round(cr * 0.9 * pin / 1e6 - cw * 0.25 * pin / 1e6, 6)})
         return "", list(resp.content), usage, resp.model, resp.stop_reason, ttft
 
     def _local(self, p: Prompt, cfg: RunConfig, emit) -> tuple[str, list, dict, str, str, float | None]:

@@ -1272,6 +1272,188 @@ cards:
       PII, poisoning, unsafe output, prompt leakage and unbounded consumption, each paired with the control that
       stops it.
 
+  # ---------------------------------------------------------------- stage 8: scale and FinOps (Phase 6)
+
+  hnsw-tuning:
+    phase_built: 6
+    kind: hnsw
+    question: ""
+    personas: [employee]
+    options: {}
+    watch: >-
+      The curve is measured on a cloud machine at one million vectors: recall@10 against exact search for each
+      ef_search, one line per m and ef_construction. Move the sliders and the live dot runs the same settings on
+      the 5,183 SciFact abstracts here, in under a second: higher ef_search buys recall with latency; a bigger m
+      or ef_construction buys a better graph with build time and memory.
+    explain: >-
+      HNSW is a layered graph: a search walks from a coarse layer down, keeping the best ef_search candidates.
+      m is how many links each node keeps, ef_construction how hard the build looks for good links. Recall is
+      measured against exact search, so it says how much the index loses, not how good the embeddings are;
+      nDCG against SciFact's human labels shows that second question.
+
+  ivf-pq-and-disk-indexes:
+    phase_built: 6
+    kind: indexes
+    question: ""
+    personas: [employee]
+    options: {}
+    watch: >-
+      Graph (HNSW), clustered (IVF-Flat) and compressed (IVF-PQ) indexes over the same vectors: memory, build time,
+      recall and latency side by side, measured at one million vectors in the cloud and live on SciFact here.
+      IVF-PQ shrinks memory about 30x and loses recall; re-scoring its top candidates against the full vectors
+      wins most of it back, which is the trick DiskANN-style indexes play with vectors kept on SSD.
+    explain: >-
+      Pick the index by what you are short of. RAM-rich and latency-bound: HNSW. Billions of vectors: IVF-PQ or a
+      disk-based graph, with an exact re-score of a few hundred candidates. nprobe is IVF's ef_search: how many
+      clusters each query visits.
+
+  quantization:
+    phase_built: 6
+    kind: quant
+    question: ""
+    personas: [employee]
+    options: {}
+    watch: >-
+      The same vectors stored as float32, int8 and binary, each scanned in full so only the storage differs. The
+      memory bar shrinks 4x for int8 and 32x for binary. int8 keeps almost all the recall; binary loses a lot at
+      256 dimensions, and re-scoring its top candidates with the full vectors wins most of it back.
+    explain: >-
+      Quantize the copy you search and keep the full vectors to re-score a short list: you pay for the small index
+      in RAM and read the big one only for the candidates. Binary works best with high-dimensional embeddings
+      trained for it; at 256 dimensions it needs rescoring.
+
+  sharding:
+    phase_built: 6
+    kind: shards
+    question: ""
+    personas: [employee]
+    options: {}
+    watch: >-
+      Ten million vectors in one Postgres, then in four shards of 2.5 million searched at the same time and
+      merged. At the same ef_search the four shards find far more of the true top 10 (74% against 45% at ef 160),
+      because each searches a graph a quarter the size and returns its own top 10; the query waits for the
+      slowest shard and pays under 1 ms for the fan-out and merge. The live run does the same over four shards
+      of SciFact here, where one small table is already faster.
+    explain: >-
+      Shard when one machine can't hold or build the index, or to add query throughput. Latency is set by the
+      slowest shard, so keep shards even; recall holds, or rises, because every shard returns its own top k
+      before the merge.
+
+  caching-layers:
+    phase_built: 6
+    kind: cache
+    question: How many weeks of paid parental leave do I get?
+    personas: [employee]
+    options: {cache: scoped, cache_match: semantic, embed_cache: "on", prompt_cache: "on", top_k: 8}
+    focus: [request, embed_query, generate]
+    variants:
+      - label: First ask, every cache cold
+      - label: The same question again (exact hit)
+      - label: A paraphrase (semantic hit)
+        question: How much paid parental leave am I entitled to, in weeks?
+      - label: Answer cache off, same passages (embedding and prompt caches)
+        options: {cache: "off"}
+    watch: >-
+      The columns run one after another from empty caches. The first pays for everything and fills the caches.
+      The repeat is an exact answer-cache hit: no search, no model call. The paraphrase misses the exact key but
+      its embedding is close enough to the first question: a semantic hit. With the answer cache off, the
+      question's vector comes from the embedding cache and Claude reads the instructions and passages from its
+      prompt cache at a tenth of the input price. Each column shows its hit badges and what it saved.
+    explain: >-
+      Four layers, cheapest first: answer (exact, then semantic), query embedding, and Claude's prompt cache for the
+      shared prefix. The answer cache is keyed by tenant and groups, so a hit never crosses a permission boundary.
+      Tune the semantic threshold on real paraphrases: too low and different questions share an answer.
+
+  model-routing:
+    phase_built: 6
+    kind: routing
+    question: How many weeks of paid parental leave does GitLab provide?
+    personas: [employee]
+    options: {}
+    focus: [route_model, generate]
+    variants:
+      - label: Routing off (always Claude Sonnet)
+        options: {model_routing: "off"}
+      - label: Routing on, an easy question
+        options: {model_routing: "on"}
+      - label: Routing on, a hard question
+        question: "I'm travelling for a conference: which expenses can I claim, and what limits and approvals apply?"
+        options: {model_routing: "on"}
+    watch: >-
+      With routing on, Claude Haiku labels each question first. The one-fact question goes to Claude Haiku; the
+      question that combines several policies stays on Claude Sonnet. Run the batch below for six mixed questions with routing off and on: the
+      model each one used and the cost per 100 questions.
+    explain: >-
+      Most traffic is easy. A router costs one small call and sends easy questions to a model several times
+      cheaper; check the answers with the eval set before trusting the saving.
+
+  latency-budget:
+    phase_built: 6
+    question: What should I do if I'm sick and can't work, and how do I report it?
+    personas: [employee]
+    options: {retriever: hybrid, query_transform: multi_query}
+    focus: [transform, embed_query, retrieve, generate]
+    inspector: board
+    variants:
+      - label: In sequence, wait for the whole answer
+        options: {parallel: "off", stream: "off"}
+      - label: In parallel, streamed
+        options: {parallel: "on", stream: "on"}
+    watch: >-
+      Read the strip as a latency budget: every stage with its milliseconds. Multi-query hybrid search makes eight
+      search lists; in parallel they run at once, each on its own connection under the same access policy, and the
+      four query embeddings go in one call. That saves tens of milliseconds here, a few percent of the budget. The
+      model is most of the time: streaming puts the first words on screen in under a second instead of after the
+      whole answer. The search waterfall in the inspector shows each list's start and length.
+    explain: >-
+      Profile before you optimise: here retrieval is a few percent of the budget and generation most of it. Run
+      independent steps at the same time, keep small helper calls off the critical path, and stream. Time to first
+      token is what people feel; total time is what you pay for.
+
+  load-test:
+    phase_built: 6
+    kind: loadtest
+    question: ""
+    personas: [employee]
+    options: {}
+    watch: >-
+      1, 10 and 50 simulated users ask golden-set questions for 15 seconds. Search only is free and shows where
+      the local stack saturates: the embedding model serves one request at a time, so p95 grows with users.
+      With answers, each request runs the full pipeline with Claude Haiku (capped at 60 calls per test) and the
+      panel reports cost per minute.
+    explain: >-
+      Load-test the whole path, not the vector store alone: here the bottleneck is the embedding model, not
+      Postgres. Read p95, not the average, and watch errors as users grow.
+
+  blue-green-index:
+    phase_built: 6
+    kind: bluegreen
+    question: How many weeks of paid parental leave does GitLab provide?
+    personas: [employee]
+    options: {index_alias: live}
+    watch: >-
+      Requests follow the live alias, which points at the qwen3-embedding index (blue). Pick another embedding
+      model: the green index is built if needed, both are scored on the golden set, and the alias switches only
+      if green passes the eval gate. Traffic runs through the alias during the switch: no request fails, and the
+      requests after the switch use green. Ask the question again to see it answered from the new index.
+    explain: >-
+      Never rebuild in place. Build the new index beside the old one, evaluate it, switch an alias in one
+      transaction, and keep the old index to switch back.
+
+  cost-dashboard:
+    phase_built: 6
+    kind: costdash
+    question: ""
+    personas: [employee]
+    options: {}
+    watch: >-
+      Each maturity preset's cost per question, split by stage, from real runs of its settings, then a simulated
+      day of its usual traffic. Enterprise adds guards, reranking and the prompt cache; hyperscale adds the
+      semantic cache and model routing, which is why its cost per question falls while traffic grows.
+    explain: >-
+      FinOps is a per-stage bill: the answer model dominates, small helper calls add up, and caches and routing are
+      the biggest levers. Price a day of traffic before you choose an architecture, not after.
+
 free_run:
   question: How many weeks of paid parental leave do I get?
   personas: [employee]

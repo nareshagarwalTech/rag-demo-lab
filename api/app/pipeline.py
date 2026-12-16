@@ -21,7 +21,7 @@ from typing import Callable
 import httpx
 import numpy as np
 
-from . import access, golden, graphrag, guards, patterns, quality, structured
+from . import access, golden, graphrag, guards, patterns, quality, scale, structured
 from .access import Persona
 from .config import DEFAULT_CONFIG, PRICES, SETTINGS, RunConfig
 from .retrieval import ContextBuilder, Helper, QueryTransformer, Reranker, Retriever
@@ -67,6 +67,7 @@ def setup() -> None:
     load_jsonl_corpora(conn)
     structured.init_finance(conn)
     graphrag.init_graph(conn)
+    scale.init_scale(conn)
     access.apply_labels(conn)
     guards.record_checksums(conn)
     golden.seed_builtin(conn)
@@ -410,9 +411,13 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
     emit = on_event or (lambda *a, **k: None)
     p = persona or access.get_persona(None)
     conn = connect()
+    alias = None
+    if cfg.index_alias == "live":  # blue-green: every request follows the live alias
+        alias = scale.live_alias(conn)
+        cfg = cfg.with_overrides(embed_model=alias["embed_model"])
     gs = gs or golden.get(conn, golden_set_id)
     g = golden.find(gs, golden_id) or golden.match(gs, question)
-    embedder = OllamaEmbedder(cfg.embed_model)
+    embedder = OllamaEmbedder(cfg.embed_model, cache=cfg.embed_cache == "on")
     helper = Helper()
     retriever = Retriever(conn, embedder, p, emit)
     prompter, generator = PromptBuilder(), Generator(conn, helper)
@@ -451,11 +456,15 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
                     return _blocked(question, p, cfg, trace_id, ms, conn, str(e), "limit")
                 if capped:
                     guard_info["limits"] = capped
-                hit = guards.cache_get(conn, question, cfg, p)
+                qvec_cache = (np.array(embedder.embed_query(question, cfg.corpus))
+                              if cfg.cache != "off" and cfg.cache_match == "semantic" else None)
+                hit = guards.cache_get(conn, question, cfg, p, qvec_cache)
                 set_output(span, {"limits": capped, "cache": {k: v for k, v in (hit or {}).items() if k != "result"}})
             ms = round((time.perf_counter() - t) * 1000)
             if hit and hit["hit"]:
-                emit("request", "end", ms=ms, detail=f"cache hit ({hit['mode']}): stored by {hit['stored_by']}")
+                how = (f"semantic, {hit['similarity']:.2f} similar to “{hit['matched_question']}”"
+                       if hit.get("similarity", 1.0) < 1.0 else hit["mode"])
+                emit("request", "end", ms=ms, detail=f"cache hit ({how}): stored by {hit['stored_by']}")
                 set_output(root, "cache hit")
                 flush()
                 res = dict(hit["result"])
@@ -465,13 +474,19 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
                         "timings": {"access_ms": timings["access_ms"], "request_ms": ms, "total_ms": ms},
                         "usage": {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0},
                         "cache": {k: v for k, v in hit.items() if k != "result"},
+                        # this run's own cache use (the stored result carries the first run's)
+                        "scale": {"embed_cache": dict(embedder.stats) if cfg.embed_cache == "on" else None,
+                                  "search_lists": None, "prompt_cache": None, "routing": None, "alias": alias,
+                                  "answer_cache_saved_usd": (res.get("usage") or {}).get("cost_usd")},
                         "access": {"persona": p.as_dict(), "cache_hit": True, "audit": entry,
                                    "enforcement": f"answered from the {hit['mode']} cache: no search ran for this "
                                                   f"persona; the answer was stored by {hit['stored_by']}"}}
             if hit:
                 guard_info["cache"] = {k: v for k, v in hit.items() if k != "result"}
             timings["request_ms"] = ms
-            bits = ([f"cache miss ({cfg.cache})"] if cfg.cache != "off" else []) + (capped or [])
+            near = (f", nearest {hit['similarity']:.2f} < {hit['threshold']:.2f}"
+                    if hit and hit.get("similarity") is not None else "")
+            bits = ([f"cache miss ({cfg.cache}{near})"] if cfg.cache != "off" else []) + (capped or [])
             emit("request", "end", ms=ms, detail="; ".join(bits) or "within limits")
 
         # adaptive RAG: how much retrieval does this question need?
@@ -650,6 +665,16 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
             emit("guard", "end", ms=timings["guard_ms"], detail="; ".join(bits))
         if cfg.output_check == "on" or cfg.planted == "on":
             extra_system += guards.CANARY_NOTE
+        if cfg.model_routing == "on" and ctx and cfg.model.startswith("claude"):
+            emit("route_model", "start")
+            t = time.perf_counter()
+            with stage_span("route_model", "LLM", search_q) as span:
+                pat["routing"] = scale.route_model(helper, search_q, ctx, cfg.model)
+                set_output(span, pat["routing"])
+            cfg = cfg.with_overrides(model=pat["routing"]["model"])
+            timings["route_model_ms"] = round((time.perf_counter() - t) * 1000)
+            emit("route_model", "end", ms=timings["route_model_ms"],
+                 detail=f"{pat['routing']['label']}: {pat['routing']['model']}")
         t = time.perf_counter()
         emit("prompt", "start")
         prompt = prompter.build(search_q, ctx, cfg, extra_system)
@@ -825,8 +850,15 @@ def ask(question: str, cfg: RunConfig = DEFAULT_CONFIG, docs: list[str] | None =
         "generation": answer.extra,
         "guards": guard_info,
         "patterns": pat,
+        "scale": {"embed_cache": dict(embedder.stats) if cfg.embed_cache == "on" else None,
+                  "search_lists": retriever.board.get("search_lists"),
+                  "prompt_cache": {k: answer.usage.get(k) for k in ("cache_write_tokens", "cache_read_tokens",
+                                                                     "cache_saved_usd")}
+                  if cfg.prompt_cache == "on" else None,
+                  "routing": pat.get("routing"), "alias": alias},
     }
     if cfg.cache != "off":
-        guards.cache_put(conn, question, cfg, p, result)
+        qv = retriever.qvec if cfg.cache_match == "semantic" else None
+        guards.cache_put(conn, question, cfg, p, result, qv)
         result["cache"] = guard_info.get("cache")
     return result

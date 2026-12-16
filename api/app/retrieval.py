@@ -12,7 +12,9 @@ read before ranking. postfilter runs the same search with no policy and drops un
 afterwards, the common mistake the Pre-filter card shows."""
 from __future__ import annotations
 
+import copy
 import json
+import queue
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -25,7 +27,7 @@ from pgvector import SparseVector
 from .access import Persona, as_persona, get_persona
 from .config import PRICES, SETTINGS, RunConfig
 from .stages import Hit, OllamaEmbedder, Option, _SENT, _spans
-from .store import CORPORA, corpus_docs
+from .store import CORPORA, connect, corpus_docs
 from .tracing import set_output, stage_span
 
 OFF_ON = (("off", "Off"), ("on", "On"))
@@ -247,11 +249,26 @@ def _readable(p: Persona, tenant, groups) -> bool:
     return bool(p.has_identity and tenant and tenant == p.tenant and set(groups or []) & set(p.groups))
 
 
+# Spare connections for parallel search lists. Each list runs under the same persona claims (as_persona
+# sets them per transaction), so a pooled connection carries nothing over from the request before.
+_POOL: "queue.LifoQueue" = queue.LifoQueue()
+
+
+def _take_conn():
+    try:
+        return _POOL.get_nowait()
+    except queue.Empty:
+        return connect()
+
+
 class Retriever:
     """Finds candidates with one or more retrievers and queries, fuses them (reciprocal rank fusion),
     applies the score threshold and MMR. Under row-level security unless access_mode is postfilter."""
     STAGE = "retrieve"
     OPTIONS = (
+        Option("parallel", "Parallel search", "Off: embed each query, then run each search list, one after "
+               "another. On: embed all queries in one call and run the search lists at the same time, each on its "
+               "own connection under the same access policy", choices=(("off", "In sequence"), ("on", "In parallel"))),
         Option("corpus", "Corpus", "Which use case's documents to search",
                choices=(("policy", "Policy desk (handbook + Acme)"), ("ops", "Ops copilot (Kubernetes + runbooks)"),
                         ("filings", "Filings analyst (10-K PDFs)"), ("themes", "Theme explorer (250 Wikipedia "
@@ -421,7 +438,10 @@ class Retriever:
         t = time.perf_counter()
         self.on_event("embed_query", "start")
         with stage_span("embed_query", "EMBEDDING", question, **{"embedding.model_name": cfg.embed_model}) as span:
-            qvecs = [np.array(self.embedder.embed_query(q, cfg.corpus)) for q in queries]
+            if cfg.parallel == "on":  # one call for every query
+                qvecs = [np.array(v) for v in self.embedder.embed_queries(self.embedder.query_texts(queries, cfg.corpus))]
+            else:
+                qvecs = [np.array(self.embedder.embed_query(q, cfg.corpus)) for q in queries]
             span.set_attribute("embedding.embeddings.0.embedding.text", queries[0])
             span.set_attribute("lab.vector_preview", str([round(float(x), 4) for x in qvecs[0][:8]]))
         self.qvec = np.array(self.embedder.embed_query(question, cfg.corpus)) if queries != [question] else qvecs[0]
@@ -440,15 +460,41 @@ class Retriever:
                                                              "lab.access_mode": cfg.access_mode}) as span:
             kinds = {"vector": ["vector"], "keyword": ["keyword"], "hybrid": ["vector", "keyword"],
                      "splade": ["splade"], "hybrid_splade": ["vector", "splade"]}[cfg.retriever]
+            jobs = [(kind, qi, q, qv) for qi, (q, qv) in enumerate(zip(queries, qvecs)) for kind in kinds]
+            jobs += [("summary", qi, q, qv) for qi, (q, qv) in enumerate(zip(queries, qvecs))
+                     if cfg.representation == "chunks_summaries"]
+            timed = []
+
+            def one(r, kind, q, qv):
+                t1 = time.perf_counter()
+                rows = (r.dense(qv, cfg, scope, pool) if kind == "vector" else
+                        r.keyword(q, cfg, scope, pool) if kind == "keyword" else
+                        r.summaries(qv, cfg, scope, 5) if kind == "summary" else r.splade(q, cfg, scope, pool))
+                return rows, t1, time.perf_counter()
+
+            t_lists = time.perf_counter()
+            if cfg.parallel == "on" and len(jobs) > 1:
+                def task(job):
+                    conn = _take_conn()
+                    try:
+                        r = copy.copy(self)
+                        r.conn = conn
+                        return one(r, job[0], job[2], job[3])
+                    finally:
+                        _POOL.put(conn)
+                with ThreadPoolExecutor(min(8, len(jobs))) as ex:
+                    outs = list(ex.map(task, jobs))
+            else:
+                outs = [one(self, kind, q, qv) for kind, qi, q, qv in jobs]
             lists = []
-            for qi, (q, qv) in enumerate(zip(queries, qvecs)):
-                for kind in kinds:
-                    rows = (self.dense(qv, cfg, scope, pool) if kind == "vector" else
-                            self.keyword(q, cfg, scope, pool) if kind == "keyword" else
-                            self.splade(q, cfg, scope, pool))
-                    lists.append((kind, qi, rows))
-                if cfg.representation == "chunks_summaries":
-                    lists.append(("summary", qi, self.summaries(qv, cfg, scope, 5)))
+            for (kind, qi, q, _), (rows, a, b) in zip(jobs, outs):
+                lists.append((kind, qi, rows))
+                timed.append({"kind": kind, "query": qi, "start_ms": round((a - t_lists) * 1000, 1),
+                              "ms": round((b - a) * 1000, 1)})
+            wall = round((time.perf_counter() - t_lists) * 1000, 1)
+            self.board["search_lists"] = {"mode": "parallel" if cfg.parallel == "on" and len(jobs) > 1 else "sequence",
+                                          "lists": timed, "wall_ms": wall,
+                                          "sum_ms": round(sum(x["ms"] for x in timed), 1)}
             hits = self._fuse(lists, cfg, len(queries))
             if cfg.min_score:  # on vector similarity (fused scores are RRF sums, not similarities)
                 before = len(hits)

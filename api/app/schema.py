@@ -7,6 +7,7 @@ from .retrieval import ContextBuilder, QueryTransformer, Reranker, Retriever
 from .generation import Generator, PromptBuilder
 from .guards import OutputGuard, PassageGuard, RequestGuard
 from .patterns import AdaptiveRouter, AgentLoop, CragGrader, PageImages, SelfChecker, SqlTool
+from .scale import ModelRouter, QueryEmbedCache
 from .stages import (AccessFilter, Chunker, MarkdownParser, OllamaEmbedder,
                      Option)
 
@@ -23,7 +24,8 @@ PIPELINE = (
     ("route", AdaptiveRouter, "Route", "query", "Adaptive RAG: no retrieval, one search, or decomposition"),
     ("sql", SqlTool, "SQL tool", "query", "Claude writes one SELECT; Postgres runs it as the persona"),
     ("transform", QueryTransformer, "Transform question", "query", "Condense, rewrite, expand or route the question"),
-    ("embed_query", OllamaEmbedder, "Embed question", "query", "The question as a vector, same model as the index"),
+    ("embed_query", QueryEmbedCache, "Embed question", "query", "The question as a vector, same model as the index; "
+                                                                "from the embedding cache when it was embedded before"),
     ("retrieve", Retriever, "Retrieve", "query", "Candidates by vector, keyword or SPLADE, fused; only among chunks "
                                                  "the persona may read"),
     ("agent", AgentLoop, "Agent", "query", "Plan, search, read, search again, up to a step limit"),
@@ -33,6 +35,8 @@ PIPELINE = (
     ("assemble", ContextBuilder, "Assemble", "query", "Pick, expand, compress and order the passages"),
     ("guard", PassageGuard, "Guard passages", "query", "Drop passages that carry instructions; mask names, emails "
                                                        "and phone numbers; planted attack pages"),
+    ("route_model", ModelRouter, "Route model", "query", "Model routing: Claude Haiku labels the question easy or "
+                                                         "hard; easy ones go to Claude Haiku"),
     ("prompt", PromptBuilder, "Prompt", "query", "Template, token budget and refusal threshold: the exact request "
                                                  "the model reads (see the Prompt X-ray)"),
     ("vision", PageImages, "Page images", "query", "Send the retrieved document's page images with the text"),

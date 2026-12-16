@@ -1,4 +1,5 @@
 "use client";
+import { SearchWaterfall } from "./Stage8Panels";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import type { BoardItem, ControlResult, DocChunks, EmbeddingMap, RunSettings } from "@/lib/types";
@@ -35,6 +36,7 @@ export function BoardView({ run }: { run: Run }) {
   const t = r.transform;
   return (
     <div className="col" style={{ gap: 10 }}>
+      <SearchWaterfall r={r} />
       {t && t.queries.length && (t.queries.length > 1 || t.queries[0] !== r.question) && (
         <div className="note small col" style={{ gap: 2 }}>
           <b>Searched with {t.queries.length} quer{t.queries.length > 1 ? "ies" : "y"}</b>

@@ -1,0 +1,185 @@
+{
+ "n": 10000000,
+ "engine": "pgvector 0.8 (Postgres 17), HNSW m=16 ef_construction=64",
+ "one": {
+  "load_s": 316.8,
+  "build_s": 373.3,
+  "index_mb": 13389.3,
+  "sweep": [
+   {
+    "ef_search": 40,
+    "recall": 0.3053,
+    "p50_ms": 1.816,
+    "p95_ms": 2.879,
+    "mean_ms": 1.95
+   },
+   {
+    "ef_search": 80,
+    "recall": 0.371,
+    "p50_ms": 2.088,
+    "p95_ms": 3.63,
+    "mean_ms": 2.314
+   },
+   {
+    "ef_search": 160,
+    "recall": 0.4547,
+    "p50_ms": 2.588,
+    "p95_ms": 4.933,
+    "mean_ms": 2.9
+   }
+  ]
+ },
+ "four": {
+  "load_s": 318.2,
+  "build_s_each": [
+   266.4,
+   294.6,
+   299.1,
+   293.1
+  ],
+  "build_s": 299.1,
+  "sweep": [
+   {
+    "ef_search": 40,
+    "recall": 0.5503,
+    "p50_ms": 2.966,
+    "p95_ms": 4.322,
+    "mean_ms": 3.087,
+    "per_shard": [
+     {
+      "p50_ms": 1.632,
+      "p95_ms": 2.93,
+      "mean_ms": 1.768
+     },
+     {
+      "p50_ms": 1.96,
+      "p95_ms": 3.205,
+      "mean_ms": 2.048
+     },
+     {
+      "p50_ms": 1.917,
+      "p95_ms": 3.241,
+      "mean_ms": 2.017
+     },
+     {
+      "p50_ms": 1.862,
+      "p95_ms": 3.36,
+      "mean_ms": 2.016
+     }
+    ],
+    "slowest_shard": {
+     "p50_ms": 2.343,
+     "p95_ms": 3.72,
+     "mean_ms": 2.492
+    },
+    "fanout_overhead": {
+     "p50_ms": 0.593,
+     "p95_ms": 0.926,
+     "mean_ms": 0.596
+    },
+    "merge": {
+     "p50_ms": 0.012,
+     "p95_ms": 0.014,
+     "mean_ms": 0.012
+    }
+   },
+   {
+    "ef_search": 80,
+    "recall": 0.653,
+    "p50_ms": 3.069,
+    "p95_ms": 4.344,
+    "mean_ms": 3.178,
+    "per_shard": [
+     {
+      "p50_ms": 1.583,
+      "p95_ms": 2.89,
+      "mean_ms": 1.725
+     },
+     {
+      "p50_ms": 1.765,
+      "p95_ms": 3.026,
+      "mean_ms": 1.893
+     },
+     {
+      "p50_ms": 1.852,
+      "p95_ms": 3.246,
+      "mean_ms": 1.994
+     },
+     {
+      "p50_ms": 1.937,
+      "p95_ms": 3.13,
+      "mean_ms": 2.037
+     }
+    ],
+    "slowest_shard": {
+     "p50_ms": 2.365,
+     "p95_ms": 3.723,
+     "mean_ms": 2.483
+    },
+    "fanout_overhead": {
+     "p50_ms": 0.704,
+     "p95_ms": 1.008,
+     "mean_ms": 0.695
+    },
+    "merge": {
+     "p50_ms": 0.012,
+     "p95_ms": 0.014,
+     "mean_ms": 0.012
+    }
+   },
+   {
+    "ef_search": 160,
+    "recall": 0.7443,
+    "p50_ms": 3.521,
+    "p95_ms": 5.452,
+    "mean_ms": 3.723,
+    "per_shard": [
+     {
+      "p50_ms": 1.969,
+      "p95_ms": 3.623,
+      "mean_ms": 2.164
+     },
+     {
+      "p50_ms": 2.089,
+      "p95_ms": 3.9,
+      "mean_ms": 2.299
+     },
+     {
+      "p50_ms": 2.233,
+      "p95_ms": 4.256,
+      "mean_ms": 2.475
+     },
+     {
+      "p50_ms": 2.318,
+      "p95_ms": 4.114,
+      "mean_ms": 2.519
+     }
+    ],
+    "slowest_shard": {
+     "p50_ms": 2.881,
+     "p95_ms": 4.755,
+     "mean_ms": 3.043
+    },
+    "fanout_overhead": {
+     "p50_ms": 0.703,
+     "p95_ms": 0.984,
+     "mean_ms": 0.679
+    },
+    "merge": {
+     "p50_ms": 0.012,
+     "p95_ms": 0.015,
+     "mean_ms": 0.013
+    }
+   }
+  ]
+ },
+ "machine": {
+  "instance_type": "r7i.4xlarge",
+  "cpus": 16,
+  "python": "3.12.3"
+ },
+ "dim": 256,
+ "queries": 300,
+ "k": 10,
+ "saved_at": "2026-12-16T14:45:31Z"
+}

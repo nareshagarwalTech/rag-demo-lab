@@ -324,7 +324,8 @@ export type Variant = { label: string; persona?: string; options?: RunSettings; 
 
 /** ask: one question, one column per persona or variant. The others open their own panel. */
 export type CardKind = "ask" | "playground" | "eval" | "parse" | "ocr" | "edit" | "map" | "golden" | "metrics" | "judge"
-  | "cache" | "poison" | "forget" | "redteam";
+  | "cache" | "poison" | "forget" | "redteam"
+  | "hnsw" | "indexes" | "quant" | "shards" | "loadtest" | "bluegreen" | "costdash" | "routing";
 
 export type Card = {
   phase_built: number;
@@ -468,7 +469,65 @@ export type ControlResult = Omit<AskResult, "model" | "timings" | "usage"> & {
   cache?: CacheInfo | null;
   blocked_by?: string;
   patterns?: Patterns;
+  scale?: ScaleInfo;
 };
+
+// ---- Phase 6: scale and FinOps (stage 8)
+
+export type SearchList = { kind: string; query: number; start_ms: number; ms: number };
+export type ModelRoute = { label: "easy" | "hard"; reason: string; model: string; chosen: string; cost_usd: number };
+export type ScaleInfo = {
+  embed_cache: { hits: number; misses: number; ms_saved: number } | null;
+  search_lists: { mode: "parallel" | "sequence"; lists: SearchList[]; wall_ms: number; sum_ms: number } | null;
+  prompt_cache: { cache_write_tokens?: number; cache_read_tokens?: number; cache_saved_usd?: number } | null;
+  routing: ModelRoute | null;
+  alias: { embed_model: string; switched_at: string } | null;
+  answer_cache_saved_usd?: number | null;
+};
+export type Lat = { p50_ms: number; p95_ms: number; mean_ms?: number };
+export type LiveHnsw = Lat & { n: number; m: number; ef_construction: number; ef_search: number; build_ms: number | null;
+  reused_index: boolean; index_kb: number; recall: number; ndcg: number };
+export type QuantRow = Lat & { type: string; bytes_per_vector: number; memory_kb?: number; memory_mb?: number; recall: number;
+  ndcg?: number; rescored: (Lat & { candidates: number; recall: number; ndcg?: number }) | null };
+export type IndexRow = Lat & { index: string; family: string; build_ms?: number; build_s?: number; memory_kb?: number;
+  memory_mb?: number; recall?: number; ndcg?: number; note?: string; param_name?: string;
+  sweep?: (Lat & { param: number | null; recall: number })[] };
+export type ShardSide = Lat & { recall: number; load_s?: number; build_s?: number; index_mb?: number;
+  per_shard?: Lat[]; slowest_shard?: Lat; fanout_overhead?: Lat; merge?: Lat };
+export type LiveShards = { n: number; shards: number; one: ShardSide; four: ShardSide };
+export type HnswBuild = { m: number; ef_construction: number; build_s: number; index_mb: number;
+  sweep: (Lat & { ef_search: number; recall: number })[] };
+export type Machine = { instance_type: string; cpus: number };
+export type Measured = {
+  hnsw?: { n: number; engine: string; load_s: number; table_mb: number; exact_scan: Lat & { recall: number }; builds: HnswBuild[]; machine: Machine };
+  faiss?: { n: number; engine: string; raw_mb: number; indexes: IndexRow[]; machine: Machine };
+  quant?: { n: number; engine: string; types: QuantRow[]; machine: Machine };
+  shard?: { n: number; engine: string; one?: ShardSide & { sweep: (Lat & { ef_search: number; recall: number })[] };
+            four?: { load_s: number; build_s: number; build_s_each: number[];
+                     sweep: (Lat & { ef_search: number; recall: number; per_shard: Lat[]; slowest_shard: Lat;
+                                     fanout_overhead: Lat; merge: Lat })[] }; machine: Machine };
+};
+export type LoadResult = Lat & { users: number; mode: string; seconds: number; requests: number; errors: number;
+  error_samples: string[]; throughput_per_s: number; max_ms: number; cost_usd: number; cost_per_minute_usd: number;
+  timeline: { t: number; ms: number }[]; capped: boolean; model: string | null };
+export type Alias = { alias: string; embed_model: string; switched_at: string;
+  history: { from: string; to: string; at: string; gate: unknown }[] };
+export type Gate = { blue: { model: string; recall: number; mrr: number }; green: { model: string; recall: number; mrr: number };
+  rule: string; passed: boolean };
+export type SwitchResult = { switched: boolean; gate: Gate; steps: { step: string; detail: string; passed?: boolean }[];
+  alias: Alias; traffic?: { served: number; on_blue: number; on_green: number; errors: number; error_samples: string[] } };
+export type StageCost = Record<string, { usd: number; ms: number }>;
+export type CostSample = { preset: string; per_question: StageCost; total_ms: number; usd_per_question: number;
+  runs: { question: string; model: string; usage: { cost_usd: number } }[] };
+export type CostDay = { questions: number; hit_rate: number; usd_per_question: number; usd_per_day: number;
+  by_stage_per_day: Record<string, number>; ms_avg: number };
+export type CostPreset = { label: string; summary: string; traffic: { questions_per_day: number; repeat_share: number };
+  sampled: boolean; sample?: CostSample; sampled_at?: string; day?: CostDay };
+export type CostBoard = { presets: Record<string, CostPreset>; assumptions: string };
+export type RoutingBatch = { routing: string; cost_per_100_usd: number; ms_avg: number;
+  rows: { question: string; model: string; label: string | null; reason: string | null; cost_usd: number; ms: number; answer: string }[] };
+export type Preset = { label: string; summary: string; options: RunSettings; traffic: { questions_per_day: number; repeat_share: number } };
+export type Tour = { label: string; summary: string; stops: { card: string; say: string }[] };
 
 // ---- Phase 5: specialised and agentic patterns (stage 4)
 
@@ -504,7 +563,8 @@ export type ScorecardRow = {
 };
 export type Scorecard = { rows: ScorecardRow[]; cost_usd: number; at?: string };
 
-export type CacheInfo = { hit: boolean; mode: string; scope: string; stored_by?: string; stored_at?: string; hits?: number };
+export type CacheInfo = { hit: boolean; mode: string; scope: string; stored_by?: string; stored_at?: string; hits?: number;
+  match?: "exact" | "semantic"; similarity?: number | null; matched_question?: string; nearest_question?: string; threshold?: number };
 export type Guards = {
   limits?: string[];
   cache?: CacheInfo;

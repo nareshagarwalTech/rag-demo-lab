@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -388,10 +389,19 @@ class OllamaEmbedder:
     OPTIONS = (
         Option("embed_model", "Embedding model", "Turns text into vectors (local, via Ollama)",
                choices_from="embed_models", rebuilds_index=True),
+        Option("index_alias", "Index alias", "Live: answer from whichever index the live alias points at, so a "
+               "blue-green switch moves every request at once. Off: use the embedding model chosen here",
+               choices=(("off", "Off (use the model chosen here)"), ("live", "Live alias (blue-green)"))),
     )
 
-    def __init__(self, model: str):
+    # (model, text) -> vector, shared by every request in this process; bounded so it can't grow forever
+    _CACHE: dict = {}
+    _CACHE_MAX = 5000
+
+    def __init__(self, model: str, cache: bool = False):
         self.model = model
+        self.cache = cache
+        self.stats = {"hits": 0, "misses": 0, "ms_saved": 0}
         self.http = httpx.Client(base_url=SETTINGS.ollama_url, timeout=300)
 
     def embed(self, texts: list[str]) -> list[list[float]]:
@@ -404,7 +414,39 @@ class OllamaEmbedder:
         ins = QWEN_QUERY_INSTRUCT.get(corpus, QWEN_QUERY_INSTRUCT["all"])
         prefix = f"Instruct: {ins}\nQuery: " if "qwen3-embedding" in self.model else (
             "search_query: " if "nomic-embed" in self.model else "")
-        return self.embed([prefix + question])[0]
+        return self.embed_queries([prefix + question])[0]
+
+    def embed_queries(self, texts: list[str]) -> list[list[float]]:
+        """Embed query texts (prefix already added), through the embedding cache when it is on. The cache
+        remembers what each miss cost, so a hit reports the time it saved."""
+        if not self.cache:
+            return self.embed(texts)
+        out, todo = [None] * len(texts), []
+        for i, t in enumerate(texts):
+            got = self._CACHE.get((self.model, t))
+            if got is not None:
+                out[i] = got[0]
+                self.stats["hits"] += 1
+                self.stats["ms_saved"] += got[1]
+            else:
+                todo.append(i)
+        if todo:
+            t0 = time.perf_counter()
+            vecs = self.embed([texts[i] for i in todo])
+            ms = round((time.perf_counter() - t0) * 1000 / len(todo))
+            for i, v in zip(todo, vecs):
+                out[i] = v
+                if len(self._CACHE) >= self._CACHE_MAX:
+                    self._CACHE.pop(next(iter(self._CACHE)))
+                self._CACHE[(self.model, texts[i])] = (v, ms)
+            self.stats["misses"] += len(todo)
+        return out
+
+    def query_texts(self, questions: list[str], corpus: str = "policy") -> list[str]:
+        ins = QWEN_QUERY_INSTRUCT.get(corpus, QWEN_QUERY_INSTRUCT["all"])
+        prefix = f"Instruct: {ins}\nQuery: " if "qwen3-embedding" in self.model else (
+            "search_query: " if "nomic-embed" in self.model else "")
+        return [prefix + q for q in questions]
 
     def doc_prefix(self) -> str:
         return "search_document: " if "nomic-embed" in self.model else ""

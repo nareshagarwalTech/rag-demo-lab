@@ -20,6 +20,8 @@ import threading
 from dataclasses import dataclass, replace
 from urllib.parse import urlparse
 
+import numpy as np
+
 from .access import Persona
 from .config import RunConfig
 from .stages import Option
@@ -42,6 +44,10 @@ def init_guards(conn) -> None:
             created_at TIMESTAMPTZ DEFAULT now(),
             hits INT NOT NULL DEFAULT 0
         );
+        -- Phase 6: semantic matching. `conf` is the key without the question; `qvec` the question's vector.
+        ALTER TABLE answer_cache ADD COLUMN IF NOT EXISTS conf TEXT;
+        ALTER TABLE answer_cache ADD COLUMN IF NOT EXISTS qvec REAL[];
+        CREATE INDEX IF NOT EXISTS answer_cache_conf ON answer_cache (conf);
         CREATE TABLE IF NOT EXISTS forgotten (
             slug TEXT PRIMARY KEY,
             at TIMESTAMPTZ DEFAULT now(),
@@ -105,7 +111,15 @@ def apply_limits(question: str, cfg: RunConfig) -> tuple[RunConfig, list[str]]:
 # ---------------------------------------------------------------- cache
 
 # Settings that do not change the answer, so the cache key ignores them.
-_NOT_IN_KEY = {"cache", "stream", "limits"}
+_NOT_IN_KEY = {"cache", "stream", "limits", "cache_match", "semantic_threshold", "embed_cache", "prompt_cache",
+               "parallel"}
+
+
+def _conf(cfg: RunConfig, p: Persona) -> tuple[str, str]:
+    """Everything in the cache key except the question: the settings, the cache mode and the scope."""
+    conf = json.dumps({k: v for k, v in cfg.as_dict().items() if k not in _NOT_IN_KEY}, sort_keys=True)
+    scope = "*" if cfg.cache == "shared" else f"{p.tenant}:{','.join(sorted(p.groups))}"
+    return hashlib.sha256(f"{conf}\n{cfg.cache}\n{scope}".encode()).hexdigest(), scope
 
 
 def cache_key(question: str, cfg: RunConfig, p: Persona) -> tuple[str, str]:
@@ -115,27 +129,53 @@ def cache_key(question: str, cfg: RunConfig, p: Persona) -> tuple[str, str]:
     return hashlib.sha256(f"{norm}\n{conf}\n{cfg.cache}\n{scope}".encode()).hexdigest(), scope
 
 
-def cache_get(conn, question: str, cfg: RunConfig, p: Persona) -> dict | None:
+def _hit(row, cfg: RunConfig, **extra) -> dict:
+    return {"hit": True, "mode": cfg.cache, "match": cfg.cache_match, "scope": row[2], "stored_by": row[1],
+            "stored_at": row[3].isoformat(), "hits": row[4], "result": row[0], **extra}
+
+
+def cache_get(conn, question: str, cfg: RunConfig, p: Persona, qvec=None) -> dict | None:
+    """Exact first; then, with semantic matching, the closest cached question in the same scope and
+    settings, if it is at least `semantic_threshold` similar."""
     if cfg.cache == "off":
         return None
     key, scope = cache_key(question, cfg, p)
     row = conn.execute("UPDATE answer_cache SET hits = hits + 1 WHERE key=%s "
-                       "RETURNING result, stored_by, scope, created_at, hits", (key,)).fetchone()
-    if not row:
-        return {"hit": False, "mode": cfg.cache, "scope": scope}
-    return {"hit": True, "mode": cfg.cache, "scope": row[2], "stored_by": row[1],
-            "stored_at": row[3].isoformat(), "hits": row[4], "result": row[0]}
+                       "RETURNING result, stored_by, scope, created_at, hits, question", (key,)).fetchone()
+    if row:
+        return _hit(row, cfg, matched_question=row[5], similarity=1.0)
+    miss = {"hit": False, "mode": cfg.cache, "match": cfg.cache_match, "scope": scope}
+    if cfg.cache_match != "semantic" or qvec is None:
+        return miss
+    conf, _ = _conf(cfg, p)
+    rows = conn.execute("SELECT id, question, qvec FROM answer_cache WHERE conf=%s AND qvec IS NOT NULL",
+                        (conf,)).fetchall()
+    if not rows:
+        return miss
+    q = np.asarray(qvec, dtype=np.float32)
+    m = np.asarray([r[2] for r in rows], dtype=np.float32)
+    sims = (m @ q) / (np.linalg.norm(m, axis=1) * np.linalg.norm(q) + 1e-9)
+    best = int(np.argmax(sims))
+    near = {"nearest_question": rows[best][1], "similarity": round(float(sims[best]), 4),
+            "threshold": cfg.semantic_threshold}
+    if sims[best] < cfg.semantic_threshold:
+        return {**miss, **near}
+    row = conn.execute("UPDATE answer_cache SET hits = hits + 1 WHERE id=%s "
+                       "RETURNING result, stored_by, scope, created_at, hits, question", (rows[best][0],)).fetchone()
+    return _hit(row, cfg, matched_question=row[5], similarity=near["similarity"], threshold=cfg.semantic_threshold)
 
 
-def cache_put(conn, question: str, cfg: RunConfig, p: Persona, result: dict) -> None:
+def cache_put(conn, question: str, cfg: RunConfig, p: Persona, result: dict, qvec=None) -> None:
     if cfg.cache == "off" or result.get("blocked"):
         return
     key, scope = cache_key(question, cfg, p)
+    conf, _ = _conf(cfg, p)
     slugs = sorted({r["doc"] for r in result.get("retrieved", [])})
     keep = {k: v for k, v in result.items() if k not in ("access", "board", "index")}
-    conn.execute("""INSERT INTO answer_cache (key, mode, scope, question, stored_by, doc_slugs, result)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (key) DO NOTHING""",
-                 (key, cfg.cache, scope, question, p.id, slugs, json.dumps(keep, default=str)))
+    vec = [float(x) for x in qvec] if qvec is not None else None
+    conn.execute("""INSERT INTO answer_cache (key, mode, scope, question, stored_by, doc_slugs, result, conf, qvec)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (key) DO NOTHING""",
+                 (key, cfg.cache, scope, question, p.id, slugs, json.dumps(keep, default=str), conf, vec))
 
 
 def cache_clear(conn) -> int:
@@ -323,6 +363,13 @@ class RequestGuard:
         Option("cache", "Answer cache", "Reuse an earlier answer to the same question with the same settings. "
                "Shared: one entry for everyone. Scoped: one entry per tenant and set of groups",
                choices=(("off", "Off"), ("shared", "Shared (by question)"), ("scoped", "Scoped by tenant and groups"))),
+        Option("cache_match", "Cache match", "Exact: the same question, word for word (case and punctuation "
+               "ignored). Semantic: a question whose embedding is close enough to a cached one is a hit, so "
+               "paraphrases share an answer",
+               choices=(("exact", "Exact question"), ("semantic", "Semantic (paraphrases)"))),
+        Option("semantic_threshold", "Semantic threshold", "How similar (cosine) a new question must be to a "
+               "cached one to reuse its answer. Too low and different questions share an answer",
+               type="float", min=0.7, max=0.99, step=0.01),
         Option("limits", "Limits", f"Refuse questions over {MAX_QUESTION_CHARS:,} characters; cap top-k, rerank "
                f"candidates and distractors; send at most {DEFAULT_BUDGET:,} tokens of passages",
                choices=(("off", "Off"), ("on", "On"))),

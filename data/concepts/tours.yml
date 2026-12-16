@@ -1,0 +1,47 @@
+# Guided tours: an ordered walk through live cards, with one line to say at each stop. The Guided tour button
+# in the control room steps through them; each stop opens its card with the card's own question and options.
+
+tours:
+  interview:
+    label: The 15-minute interview tour
+    summary: One card per stage, from naive RAG to scale, with the story that connects them.
+    stops:
+      - {card: rag-vs-no-rag-vs-long-context, say: "Start with why RAG: the same question with no retrieval, with RAG, and with the whole handbook."}
+      - {card: chunking-strategy, say: "Retrieval quality is decided at ingestion. Watch how chunking changes what the search can find."}
+      - {card: hybrid-search-and-rrf, say: "Dense vectors miss exact terms; keywords miss paraphrases. Fusion keeps both."}
+      - {card: reranking, say: "A cross-encoder reads question and passage together and fixes the order."}
+      - {card: corrective-rag-crag, say: "When retrieval comes back weak, grade it and fall back instead of guessing."}
+      - {card: citations-and-provenance, say: "Every sentence ties to a source a reviewer can open."}
+      - {card: retrieval-metrics, say: "You can't improve what you don't measure: recall, MRR and nDCG on a golden set."}
+      - {card: access-filter-before-retrieval, say: "Security lives in the database, not the prompt. Same question, three personas, three right answers."}
+      - {card: caching-layers, say: "At scale, the cheapest answer is the one you don't compute twice."}
+      - {card: cost-dashboard, say: "Finish with the bill: cost per question by stage for each maturity level."}
+
+  security:
+    label: Security and governance
+    summary: How the lab keeps each persona to what they may read, and what attacks it survives.
+    stops:
+      - {card: access-filter-before-retrieval, say: "Row-level security filters inside the search, before ranking."}
+      - {card: prompt-only-hiding, say: "The anti-pattern: hiding by instruction. A small model leaks; row-level security can't."}
+      - {card: multi-tenancy-fail-closed, say: "No tenant, no rows. Isolation fails closed."}
+      - {card: indirect-prompt-injection, say: "A planted page tries to take over the answer; the scan drops it."}
+      - {card: permission-aware-cache, say: "A shared cache leaks HR's answer to a contractor; a scoped cache doesn't."}
+      - {card: pii-masking, say: "Mask names and contacts by role before the model sees them."}
+      - {card: right-to-be-forgotten, say: "Erase a document everywhere: chunks, caches and the audit trail say so."}
+      - {card: red-team-suite, say: "Turn the claims into a regression test."}
+      - {card: audit-log, say: "Who asked, as whom, and which chunks they saw."}
+
+  scale:
+    label: Scale and FinOps
+    summary: From 5,000 vectors on a laptop to 10 million on a cloud machine, and what each choice costs.
+    stops:
+      - {card: hnsw-tuning, say: "The recall-versus-latency curve, measured at a million vectors, with a live dot for the setting you pick."}
+      - {card: ivf-pq-and-disk-indexes, say: "Graph, clustered and compressed indexes: memory, build time and recall side by side."}
+      - {card: quantization, say: "int8 is 4x smaller, binary 32x; rescoring wins most of the recall back."}
+      - {card: sharding, say: "Ten million vectors in four shards: at the same ef_search, recall rises from 45% to 74% for about 1 ms more."}
+      - {card: caching-layers, say: "Exact, semantic, embedding and prompt caches, each with its own hit badge."}
+      - {card: model-routing, say: "Send easy questions to the small model and watch cost per 100 questions drop."}
+      - {card: latency-budget, say: "Run the search lists in parallel and stream the answer."}
+      - {card: load-test, say: "1, 10 and 50 simulated users: p95 latency and errors."}
+      - {card: blue-green-index, say: "Swap the embedding model behind an alias, but only if the eval gate passes."}
+      - {card: cost-dashboard, say: "A day of traffic for each maturity preset, priced by stage."}

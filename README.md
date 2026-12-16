@@ -33,6 +33,13 @@ Wikipedia articles), a tool-using agent on **HotpotQA**, SQL over a finance tabl
 and page images sent to Claude. A **pattern scorecard** runs each pattern beside the plain pipeline on the
 data it suits and says whether it helped, and why.
 
+Phase 6 adds the **stage 8 cards** (scale and FinOps), which completes the catalog: all 75 concepts have a
+live card. Vector-index experiments were measured at 1 and 10 million vectors on a rented cloud machine
+and run again live on 5,183 SciFact abstracts here. The caching layers, model routing, parallel search
+and a blue-green index switch run in the pipeline itself. Three **maturity presets** (POC, Enterprise,
+Hyperscale) set many options at once, a **cost dashboard** prices a day of each, and three **guided
+tours** walk through the cards for an interview, a security review or a scale review.
+
 ```
 parse → chunk (heading-aware, ≤1800 chars / 200 overlap) → embed (Qwen3-Embedding 0.6B, Ollama)
       → index (Postgres + pgvector, exact cosine search; each chunk keeps its access labels)
@@ -442,6 +449,143 @@ Coverage is judged by Claude Haiku twice per question with the answers swapped, 
 `scripts/warm.sh` now also builds the theme index, the HotpotQA index and the three graphs (about $0.41
 the first time, for GraphRAG's extraction and reports).
 
+### Stage 8 cards, presets and tours (Phase 6)
+
+Four new options in the pipeline, all off by default:
+
+| Step | Option | What it does |
+|---|---|---|
+| Request | cache match: exact, semantic (threshold 0.70–0.99) | a semantic cache answers a reworded question when its embedding is close enough to a cached one, in the same access scope |
+| Embed query | embedding cache: off, on | repeated query texts skip the embedding call (an in-process LRU of 5,000) |
+| Retrieve | parallel: off, on | multi-query and hybrid search lists run at once, each on its own pooled connection under the same access policy; the query embeddings go in one call |
+| Route model (before prompt) | model routing: off, on | Claude Haiku labels the question easy or hard; easy ones are answered by Claude Haiku, hard ones by the model chosen in Generate |
+| Generate | prompt cache: off, on | the system prompt and passages are marked for Anthropic prompt caching; the usage shows tokens written and read, and the saving |
+| Embed | index alias: off, live | queries use whichever embedding model the `live` alias points at; the blue-green card moves it |
+
+Cards (all ten stage 8 concepts):
+
+- **HNSW tuning:** a recall-against-latency curve measured at 1 million vectors for four `m` /
+  `ef_construction` builds, and the same settings live on SciFact, with sliders. Every live point
+  reports recall@10 against exact search and nDCG@10 against SciFact's human labels.
+- **IVF-PQ and disk indexes:** HNSW, IVF-Flat, IVF-PQ (32 and 64 bytes) and IVF-PQ with an exact refine,
+  each with memory, build time and the setting needed for 90% recall.
+- **Quantization:** float32, int8 and binary storage, with and without rescoring the top candidates.
+- **Sharding:** 10 million vectors in one Postgres vs four shards of 2.5 million searched at once.
+- **Caching layers:** a cold question, a repeat (answer cache), a rewording (semantic cache, with the
+  similarity), and the cache off with the prompt cache reading the passages.
+- **Model routing:** the same question with routing off and on, a hard question, and a six-question
+  batch with the model each used and the cost per 100 questions.
+- **Latency budget:** the strip as a budget, sequence vs parallel, and a search waterfall in the
+  retrieval board.
+- **Load test:** 1, 10 or 50 simulated users for 15 seconds, search only (free) or full answers with
+  Claude Haiku (capped at 60 calls): throughput, p50, p95, errors and cost per minute.
+- **Blue-green index:** build the green index, run the eval gate on both, switch the alias while a
+  traffic thread keeps asking. A model that loses recall doesn't ship.
+- **Cost dashboard:** each preset's cost per question by stage (sampled from six real runs) and a day's
+  bill at its usual volume and repeat rate.
+
+**Maturity presets** (`data/concepts/presets.yml`; the selector at the top of the control room):
+
+| Preset | Turns on | Volume | Sampled cost per miss | Cache hit rate | A day |
+|---|---|---|---|---|---|
+| POC | nothing: dense search, Claude Sonnet | 500 / day | $0.0101 | 0% | about $5 |
+| Enterprise | hybrid search, bge reranker, scoped exact cache, limits, injection scan, PII masking, output check, prompt cache | 20,000 / day | $0.0113 | 17.5% | about $186 |
+| Hyperscale | Enterprise + semantic cache, embedding cache, model routing, parallel search, streaming | 1,000,000 / day | $0.0007 | 45% | about $393 |
+
+Hyperscale's cost per question falls to 7% of Enterprise's mainly because routing sends one-fact
+questions to Claude Haiku; check the answers on the golden set before trusting it. The card's options
+still win where a card sets the same thing.
+
+**Guided tours** (`data/concepts/tours.yml`): *interview* (10 stops across the whole catalog),
+*security* (9) and *scale* (10). Each stop opens its card and shows a line to say.
+
+#### Measured at scale
+
+On one r7i.4xlarge (16 vCPU, 128 GiB) in AWS us-east-2, Postgres 17 + pgvector 0.8 and faiss 1.16.1.
+The vectors are 256-dimensional: the first 5,183 are real SciFact abstracts (Qwen3-Embedding, cut to 256
+dimensions), the rest synthetic blends of three random abstracts plus a little noise. The blends sit much
+closer together than real text, so recall here is lower than you'd see on real data: read the shape of
+each trade-off, not the absolute numbers. Recall@10 is against exact search on 300 SciFact queries.
+`scale/bench.py` reproduces it; results are in `data/scale/results/`.
+
+HNSW in pgvector, 1 million vectors (table 1,117 MB; an exact scan takes 4.2 ms per query and agrees
+with numpy's top 10 for 96% of results, the rest being near-ties):
+
+| m | ef_construction | Build | Index | ef 40 | ef 160 | ef 320 |
+|---|---|---|---|---|---|---|
+| 8 | 64 | 26 s | 1,302 MB | 56% · 1.2 ms | 79% · 1.8 ms | 84% · 2.6 ms |
+| 16 | 64 | 34 s | 1,302 MB | 65% · 1.3 ms | 87% · 2.0 ms | 91% · 3.0 ms |
+| 32 | 64 | 59 s | 1,563 MB | 78% · 1.4 ms | 92% · 2.2 ms | 96% · 3.6 ms |
+| 16 | 200 | 98 s | 1,303 MB | 80% · 1.4 ms | 93% · 2.5 ms | 96% · 4.2 ms |
+
+Index families in faiss, 1 million vectors (raw float32: 977 MB):
+
+| Index | Memory | Build | Best setting | Recall@10 | p50 |
+|---|---|---|---|---|---|
+| HNSW (m=32) | 1,236 MB | 12 s | efSearch 256 | 91% | 0.45 ms |
+| IVF-Flat, 4,096 lists | 988 MB | 25 s | nprobe 4 | 92% | 0.26 ms |
+| IVF-PQ, 32 bytes | 42 MB | 28 s | nprobe 256 | 37% | 0.98 ms |
+| IVF-PQ, 64 bytes | 73 MB | 27 s | nprobe 256 | 61% | 1.6 ms |
+| IVF-PQ 64 B + exact refine of 80 | 1,050 MB | 28 s | nprobe 4 | 91% | 0.21 ms |
+
+PQ on its own loses most of the recall on this tightly packed data; refining its top candidates with the
+full vectors gets it back, at the memory cost of keeping those vectors (on disk, in a real deployment).
+
+Quantization, 1 million vectors, full scan:
+
+| Stored as | Memory | Recall@10 | Rescored |
+|---|---|---|---|
+| float32 | 977 MB | 100% | – |
+| int8 | 244 MB | 97% | 100% (top 40) |
+| binary | 31 MB | 17% | 59% (top 100) |
+
+Sharding, 10 million vectors, HNSW m 16 / ef_construction 64 in pgvector. One Postgres with all 16
+vCPUs (load 317 s, index build 373 s, 13.4 GB index) against four Postgres shards of 2.5 million, each
+with 4 vCPUs, built side by side (299 s) and searched at once, top 10 merged:
+
+| ef_search | One table: recall · p50 · p95 | Four shards: recall · p50 · p95 | Slowest shard p50 | Fan-out + merge p50 |
+|---|---|---|---|---|
+| 40 | 31% · 1.8 ms · 2.9 ms | 55% · 3.0 ms · 4.3 ms | 2.3 ms | 0.6 ms |
+| 80 | 37% · 2.1 ms · 3.6 ms | 65% · 3.1 ms · 4.3 ms | 2.4 ms | 0.7 ms |
+| 160 | 45% · 2.6 ms · 4.9 ms | 74% · 3.5 ms · 5.5 ms | 2.9 ms | 0.7 ms |
+
+At the same ef_search, four shards return 40 candidates per query instead of 10 from graphs a quarter
+the size, so recall rises a lot; the price is about 1 ms per query for the fan-out and the slowest
+shard. At 10 million of these tightly packed vectors a single HNSW graph needs a far higher ef_search
+(or m) to keep recall, which is the case for sharding before latency is.
+
+Live on this machine (5,183 SciFact vectors), the same experiments run in a second or two each:
+HNSW m 16 / ef 40 reaches 99% recall, IVF-PQ with a refine 90%, int8 99%, binary rescored 84%, and four
+shards are slower than one table (1.15 ms vs 0.71 ms) because fan-out costs more than a small search.
+
+#### Measured in the pipeline
+
+- **Caching**, "How many weeks of paid parental leave do I get?" with the scoped semantic cache, embedding
+  cache and prompt cache on: the cold run takes 3.6 s and $0.021 and writes 7,272 tokens to the prompt
+  cache; the repeat is an answer-cache hit (0 s, $0); "How much paid parental leave am I entitled to, in
+  weeks?" is a semantic hit at similarity 0.95; with the answer cache off the prompt cache reads all
+  7,272 tokens and the run costs $0.0045 instead of $0.021.
+- **Model routing:** "How many weeks of paid parental leave does GitLab provide?" goes to Claude Haiku
+  ($0.0007, against about $0.010 on Claude Sonnet); "I'm travelling for a conference: which expenses can
+  I claim, and what limits and approvals apply?" stays on Claude Sonnet ($0.017). The router call costs
+  about $0.0001.
+- **Parallel search:** multi-query hybrid search with SPLADE makes eight lists; in parallel they finish in
+  190–255 ms of wall clock for 780–1,150 ms of searching, against 280 ms in sequence once warm. The
+  first run after the API restarted took 243 s while the models service loaded SPLADE; it keeps one
+  model in memory at a time, so a card that switches model pays a load once.
+- **Load test**, 10 users, search only: 929 requests in 15 s (60 per second), p95 172 ms, no errors.
+- **Blue-green**, qwen3-embedding → nomic-embed-text: recall@5 0.885 on both, MRR 0.804 → 0.814, gate
+  passed; 184 requests were answered during the switch (72 on blue, 112 on green), none failed.
+
+**Gate (met): any of the 75 concepts is live within a minute.** A script runs every card the way the
+control room does: every column of an ask card, and each panel's own call for the others. 75 of 75
+cards show their result in under 60 seconds; the slowest is prompt-only hiding at 41 s (eight personas
+side by side), and every other card takes under 10 s. One full pass costs about $1.90 of Claude calls.
+`scripts/warm.sh` now also builds the SciFact HNSW index the tuning card starts on.
+
+Cloud cost: the r7i.4xlarge ran for about 1 hour 9 minutes (13:40–14:49 UTC) at $1.06 an hour, about $1.25 with its disk,
+and was terminated with its key pair and security group after the runs.
+
 ## Layout
 
 - `api/app/stages.py` — the stage engine: one small class per stage, each emitting an OpenInference span and declaring its settings (`OPTIONS`; `GET /stages`)
@@ -464,6 +608,9 @@ the first time, for GraphRAG's extraction and reports).
 - `api/app/graphrag.py` — GraphRAG (entity extraction, Louvain communities, reports; local and global search) and LazyGraphRAG, built per access scope
 - `api/app/structured.py` — the finance schema, the `finance_reader` role and the read-only SQL tool
 - `api/app/patternviews.py` — page images, graph builds and the pattern scorecard
+- `api/app/scale.py` — Phase 6: the embedding cache and model router steps, the index alias, live SciFact experiments (HNSW, quantization, faiss indexes, shards), the day-cost model
+- `api/app/scaleviews.py` — presets, tours, measured results, load test, blue-green switch, cost samples, routing batch
+- `scale/bench.py` — the cloud benchmark (1M and 10M vectors): HNSW sweep, faiss index families, quantization, sharding
 - `api/app/warm.py` — builds every index, sparse vector, summary and graph the cards use (`scripts/warm.sh`)
 - `models/` — fastembed service: cross-encoder reranker, SPLADE, ColBERT
 - `parser/` — Docling PDF → Markdown service (CPU only, not published to the Mac)
@@ -482,7 +629,9 @@ the first time, for GraphRAG's extraction and reports).
 - `data/finance/` — the invented Acme forecast table for the SQL card
 - `data/visual/` — the invented Acme org chart (PNG) and its region boxes
 - `data/patterns/scorecard.yml` — the pattern scorecard: each pattern's questions, metric and reasons
-- `data/concepts/` — the 75-concept catalog from the plan, and the live demo cards
+- `data/concepts/` — the 75-concept catalog from the plan, the live demo cards, the maturity presets and the guided tours
+- `data/scifact/` — BEIR SciFact (CC BY-SA 4.0): 5,183 abstracts, 300 test queries and their labels, and the 256-dimension vectors
+- `data/scale/results/` — the measured cloud results the stage 8 cards show
 - `web/components/control/` — the control room: catalog, options drawer, run columns with the live strip, inspector
 
 Evidence is stored as quotes, not chunk ids, so the golden set survives any change of chunking.

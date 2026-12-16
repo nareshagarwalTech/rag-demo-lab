@@ -1,0 +1,254 @@
+{
+ "n": 1000000,
+ "engine": "faiss 1.16.1",
+ "raw_mb": 976.6,
+ "indexes": [
+  {
+   "index": "HNSW (m=32, in memory)",
+   "family": "graph",
+   "build_s": 12.3,
+   "memory_mb": 1236.1,
+   "param_name": "efSearch",
+   "sweep": [
+    {
+     "param": 16,
+     "recall": 0.545,
+     "p50_ms": 0.063,
+     "p95_ms": 0.14,
+     "mean_ms": 0.072
+    },
+    {
+     "param": 32,
+     "recall": 0.6383,
+     "p50_ms": 0.084,
+     "p95_ms": 0.201,
+     "mean_ms": 0.1
+    },
+    {
+     "param": 64,
+     "recall": 0.763,
+     "p50_ms": 0.128,
+     "p95_ms": 0.285,
+     "mean_ms": 0.15
+    },
+    {
+     "param": 128,
+     "recall": 0.8463,
+     "p50_ms": 0.216,
+     "p95_ms": 0.449,
+     "mean_ms": 0.246
+    },
+    {
+     "param": 256,
+     "recall": 0.9147,
+     "p50_ms": 0.451,
+     "p95_ms": 0.741,
+     "mean_ms": 0.473
+    }
+   ]
+  },
+  {
+   "index": "IVF-Flat (4,096 lists)",
+   "family": "clustered",
+   "build_s": 25.3,
+   "memory_mb": 988.2,
+   "param_name": "nprobe",
+   "sweep": [
+    {
+     "param": 1,
+     "recall": 0.737,
+     "p50_ms": 0.178,
+     "p95_ms": 0.215,
+     "mean_ms": 0.181
+    },
+    {
+     "param": 4,
+     "recall": 0.9157,
+     "p50_ms": 0.264,
+     "p95_ms": 0.325,
+     "mean_ms": 0.268
+    },
+    {
+     "param": 16,
+     "recall": 0.964,
+     "p50_ms": 0.581,
+     "p95_ms": 0.727,
+     "mean_ms": 0.588
+    },
+    {
+     "param": 64,
+     "recall": 0.9913,
+     "p50_ms": 1.759,
+     "p95_ms": 2.09,
+     "mean_ms": 1.764
+    },
+    {
+     "param": 256,
+     "recall": 0.9993,
+     "p50_ms": 6.323,
+     "p95_ms": 7.132,
+     "mean_ms": 6.306
+    }
+   ]
+  },
+  {
+   "index": "IVF-PQ (32 bytes per vector)",
+   "family": "compressed",
+   "build_s": 27.7,
+   "memory_mb": 42.4,
+   "param_name": "nprobe",
+   "sweep": [
+    {
+     "param": 4,
+     "recall": 0.354,
+     "p50_ms": 0.162,
+     "p95_ms": 0.182,
+     "mean_ms": 0.165
+    },
+    {
+     "param": 16,
+     "recall": 0.3637,
+     "p50_ms": 0.214,
+     "p95_ms": 0.239,
+     "mean_ms": 0.215
+    },
+    {
+     "param": 64,
+     "recall": 0.3687,
+     "p50_ms": 0.386,
+     "p95_ms": 0.424,
+     "mean_ms": 0.385
+    },
+    {
+     "param": 256,
+     "recall": 0.3693,
+     "p50_ms": 0.984,
+     "p95_ms": 1.062,
+     "mean_ms": 0.984
+    }
+   ]
+  },
+  {
+   "index": "IVF-PQ (32 B) + exact refine of top 80",
+   "family": "compressed",
+   "build_s": 27.4,
+   "memory_mb": 1019.0,
+   "param_name": "nprobe",
+   "sweep": [
+    {
+     "param": 4,
+     "recall": 0.8567,
+     "p50_ms": 0.207,
+     "p95_ms": 0.228,
+     "mean_ms": 0.209
+    },
+    {
+     "param": 16,
+     "recall": 0.8877,
+     "p50_ms": 0.259,
+     "p95_ms": 0.286,
+     "mean_ms": 0.261
+    },
+    {
+     "param": 64,
+     "recall": 0.9013,
+     "p50_ms": 0.432,
+     "p95_ms": 0.476,
+     "mean_ms": 0.432
+    },
+    {
+     "param": 256,
+     "recall": 0.9043,
+     "p50_ms": 1.035,
+     "p95_ms": 1.109,
+     "mean_ms": 1.03
+    }
+   ],
+   "note": "refine keeps the full vectors to re-score candidates (in RAM here; on disk in a DiskANN-style index)"
+  },
+  {
+   "index": "IVF-PQ (64 bytes per vector)",
+   "family": "compressed",
+   "build_s": 27.2,
+   "memory_mb": 72.9,
+   "param_name": "nprobe",
+   "sweep": [
+    {
+     "param": 4,
+     "recall": 0.587,
+     "p50_ms": 0.161,
+     "p95_ms": 0.184,
+     "mean_ms": 0.163
+    },
+    {
+     "param": 16,
+     "recall": 0.6053,
+     "p50_ms": 0.245,
+     "p95_ms": 0.283,
+     "mean_ms": 0.248
+    },
+    {
+     "param": 64,
+     "recall": 0.6127,
+     "p50_ms": 0.554,
+     "p95_ms": 0.63,
+     "mean_ms": 0.553
+    },
+    {
+     "param": 256,
+     "recall": 0.6143,
+     "p50_ms": 1.615,
+     "p95_ms": 1.76,
+     "mean_ms": 1.604
+    }
+   ]
+  },
+  {
+   "index": "IVF-PQ (64 B) + exact refine of top 80",
+   "family": "compressed",
+   "build_s": 28.0,
+   "memory_mb": 1049.5,
+   "param_name": "nprobe",
+   "sweep": [
+    {
+     "param": 4,
+     "recall": 0.9143,
+     "p50_ms": 0.213,
+     "p95_ms": 0.239,
+     "mean_ms": 0.215
+    },
+    {
+     "param": 16,
+     "recall": 0.9623,
+     "p50_ms": 0.296,
+     "p95_ms": 0.34,
+     "mean_ms": 0.298
+    },
+    {
+     "param": 64,
+     "recall": 0.9873,
+     "p50_ms": 0.591,
+     "p95_ms": 0.67,
+     "mean_ms": 0.594
+    },
+    {
+     "param": 256,
+     "recall": 0.9943,
+     "p50_ms": 1.652,
+     "p95_ms": 1.799,
+     "mean_ms": 1.643
+    }
+   ],
+   "note": "refine keeps the full vectors to re-score candidates (in RAM here; on disk in a DiskANN-style index)"
+  }
+ ],
+ "machine": {
+  "instance_type": "r7i.4xlarge",
+  "cpus": 16,
+  "python": "3.12.3"
+ },
+ "dim": 256,
+ "queries": 300,
+ "k": 10,
+ "saved_at": "2026-12-16T14:08:45Z"
+}

@@ -83,6 +83,14 @@ class RunConfig:
     agent_tools: str = "search"  # search | search_read | search_read_sql
     sql_tool: str = "off"       # off | on: Claude writes SQL over the finance tables, run as the persona
     modality: str = "text"      # text | images: send the retrieved document's page images to the model
+    # Phase 6: scale and FinOps (stage 8 cards)
+    cache_match: str = "exact"  # exact | semantic (a close paraphrase of a cached question is a hit)
+    semantic_threshold: float = 0.9  # cosine similarity a cached question must reach to count as a paraphrase
+    embed_cache: str = "off"    # off | on: reuse the vector of a question already embedded
+    prompt_cache: str = "off"   # off | on: mark the instructions and passages for Claude's prompt cache
+    model_routing: str = "off"  # off | on: Claude Haiku answers easy questions, the chosen model hard ones
+    parallel: str = "off"       # off | on: run the query embeddings and the search lists at the same time
+    index_alias: str = "off"    # off | live: answer from the index the live alias points at (blue-green)
 
     def with_overrides(self, **kw) -> "RunConfig":
         return replace(self, **{k: v for k, v in kw.items() if v is not None})

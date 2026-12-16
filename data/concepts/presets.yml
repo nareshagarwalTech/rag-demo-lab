@@ -1,0 +1,53 @@
+# Maturity presets: one switch that sets many options at once. The control room applies a preset to the options
+# drawer (you can still change any option after); the cost dashboard prices a simulated day for each.
+#
+# Every key is a setting from GET /stages. Settings a preset leaves out keep the default.
+
+presets:
+  poc:
+    label: POC
+    summary: >-
+      What a first prototype ships: dense vector search, top 5, Claude Sonnet, native citations. No guards, no
+      caching, nothing in parallel.
+    options: {}
+    traffic: {questions_per_day: 500, repeat_share: 0.2}
+
+  enterprise:
+    label: Enterprise
+    summary: >-
+      Production for one company: hybrid search with a cross-encoder reranker, request limits, an answer cache
+      scoped by tenant and groups, injection scan, PII masking by role, output checks, and Claude's prompt cache.
+    options:
+      retriever: hybrid
+      reranker: bge
+      rerank_candidates: 20
+      limits: "on"
+      cache: scoped
+      injection_scan: "on"
+      pii: prompt
+      output_check: "on"
+      prompt_cache: "on"
+    traffic: {questions_per_day: 20000, repeat_share: 0.35}
+
+  hyperscale:
+    label: Hyperscale
+    summary: >-
+      Enterprise plus everything that cuts cost and latency at volume: a semantic answer cache (paraphrases hit),
+      the embedding cache, model routing (Claude Haiku for easy questions), parallel search lists and streaming.
+    options:
+      retriever: hybrid
+      reranker: bge
+      rerank_candidates: 20
+      limits: "on"
+      cache: scoped
+      cache_match: semantic
+      semantic_threshold: 0.9
+      embed_cache: "on"
+      injection_scan: "on"
+      pii: prompt
+      output_check: "on"
+      prompt_cache: "on"
+      model_routing: "on"
+      parallel: "on"
+      stream: "on"
+    traffic: {questions_per_day: 1000000, repeat_share: 0.45}

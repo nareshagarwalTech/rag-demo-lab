@@ -33,10 +33,12 @@ from .lab import router as lab_router  # noqa: E402  (Phase 2 card endpoints)
 from .evalviews import router as evalviews_router  # noqa: E402  (Phase 3, stage 6 cards)
 from .guardviews import router as guardviews_router  # noqa: E402  (Phase 4, stage 7 cards)
 from .patternviews import router as patternviews_router  # noqa: E402  (Phase 5, stage 4 cards)
+from .scaleviews import router as scaleviews_router  # noqa: E402  (Phase 6, stage 8 cards)
 app.include_router(lab_router)
 app.include_router(evalviews_router)
 app.include_router(guardviews_router)
 app.include_router(patternviews_router)
+app.include_router(scaleviews_router)
 app.add_middleware(CORSMiddleware, allow_origins=SETTINGS.cors_origins.split(","),
                    allow_methods=["*"], allow_headers=["*"])
 
@@ -101,6 +103,13 @@ class ConfigIn(BaseModel):
     agent_tools: str | None = None
     sql_tool: str | None = None
     modality: str | None = None
+    cache_match: str | None = None
+    semantic_threshold: float | None = None
+    embed_cache: str | None = None
+    prompt_cache: str | None = None
+    model_routing: str | None = None
+    parallel: str | None = None
+    index_alias: str | None = None
 
     def to_config(self) -> RunConfig:
         """Checked against the settings each stage declares (see GET /stages)."""

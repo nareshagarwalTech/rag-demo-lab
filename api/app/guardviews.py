@@ -40,7 +40,12 @@ def cache_list():
 
 @router.post("/guard/cache/clear")
 def cache_clear():
-    return {"cleared": guards.cache_clear(connect())}
+    """Empty the answer cache and the query-embedding cache, so a cache demo starts cold. (Claude's prompt cache
+    lives at Anthropic and expires on its own after five minutes.)"""
+    from .stages import OllamaEmbedder
+    vectors = len(OllamaEmbedder._CACHE)
+    OllamaEmbedder._CACHE.clear()
+    return {"cleared": guards.cache_clear(connect()), "embeddings_cleared": vectors}
 
 
 # ---------------------------------------------------------------- poisoning

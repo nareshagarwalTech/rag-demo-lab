@@ -1,4 +1,5 @@
 "use client";
+import { ScalePills } from "./Stage8Panels";
 import { useState } from "react";
 import { PatternView } from "./Stage4Panels";
 import { api, fmtMs, fmtUsd, shortModel } from "@/lib/api";
@@ -85,6 +86,7 @@ export default function RunColumn({ run, stages, focus, explain, selected, onSel
             ) : null}
           </div>
           <GuardPills r={r} />
+          <ScalePills r={r} />
           <PatternView pat={r.patterns} />
           {r.generation?.refused_by_threshold && r.generation.nearest?.length ? (
             <div className="tiny col" style={{ gap: 2 }}>
