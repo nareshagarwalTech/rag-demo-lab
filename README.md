@@ -83,8 +83,8 @@ default for loopback; turn `PHOENIX_ENABLE_AUTH` back on before exposing it anyw
 
 ## The lab UI
 
-Seven tabs at http://localhost:3100: Overview (the default), Build, Architecture, Control room,
-Measure, Data and Ask (A vs B).
+Six tabs at http://localhost:3100: Overview (the default), Build, Architecture, Control room,
+Measure and Data.
 
 ### Overview
 
@@ -270,7 +270,7 @@ Phase 1 gate, "What are the salary bands for level 5?" (card *Access filter befo
 | Globex employee | Nothing readable; no model call |
 | No identity | Refused at the access stage; no search |
 
-The Ask and Measure tabs and `scripts/ask.sh` run as the default persona (employee).
+The Build and Measure tabs and `scripts/ask.sh` run as the default persona (employee).
 The employee can read exactly the 26 handbook pages, so the retrieval baseline below is unchanged.
 
 ```bash
@@ -293,15 +293,15 @@ curl -s -X POST localhost:8000/ask -H 'content-type: application/json' \
   answers** (paid, with a cost estimate first); 5) results: a leaderboard with every KPI, what each
   change fixed or broke compared with A, recall by question type, quality vs cost, a quality profile
   of all KPIs, and a question-by-config grid. Experiments are saved.
-- **Ask (A vs B):** one question through two configs. Each answer gets a **quality scorecard**
-  (below) with a diagnosis of where it went wrong, a claim-by-claim check, relevance labels on the
-  retrieved chunks, and a Phoenix trace; with compare on, **What changed** shows every KPI for A
-  and B side by side.
+- **Ask (A vs B)** was removed, with its settings sidebar: Build asks one question over chosen
+  documents with every setting, the Control room compares settings or personas side by side, and
+  Measure compares configurations across a golden set. Each Control room answer still has the
+  quality scorecard.
 - **Data** (formerly Documents): the collections, each with what it holds, what it demonstrates and
   whether it has a golden set; **Who can read what**, a persona-by-collection table built from the
   same rule Postgres row-level security enforces (same company and a shared access group), with hover
   details of what is hidden and why, and the list of restricted documents; then the document list
-  (filtered by collection), upload, chunk boundaries and overlaps under config A or B, and the
+  (filtered by collection), upload, chunk boundaries and overlaps under a chunker, size and overlap you set there, and the
   chunk-size histogram.
 - **Evaluate (A vs B)** was merged into Measure: its evaluations are kept there, read-only, under
   "Earlier single-configuration evaluations", and new comparisons are experiments.

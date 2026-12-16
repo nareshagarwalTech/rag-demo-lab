@@ -1,18 +1,15 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, waitJob } from "@/lib/api";
-import type { Config, Doc, DocChunks, Job, Slot } from "@/lib/types";
+import type { Config, Doc, DocChunks, Job, Options } from "@/lib/types";
 import Plot, { slotColor, themedLayout } from "./Plot";
 import DataOverview from "./DataOverview";
 import { collectionName } from "@/lib/collections";
 
 type Props = {
   docs: Doc[];
-  reloadDocs: () => void;
-  configs: Record<Slot, Config>;
-  compare: boolean;
-  scope: string[];
-  setScope: (s: string[]) => void;
+  reloadDocs: () => Promise<Doc[]> | void;
+  options: Options;
   theme: string;
 };
 
@@ -56,10 +53,12 @@ function stats(d: DocChunks) {
   return { n: sizes.length, med, min: sizes[0] || 0, max: sizes[sizes.length - 1] || 0, tiny: sizes.filter((s) => s < 200).length };
 }
 
-export default function DocumentsTab({ docs, reloadDocs, configs, compare, scope, setScope, theme }: Props) {
+export default function DocumentsTab({ docs, reloadDocs, options, theme }: Props) {
+  const o = options.defaults;
+  const [cfg, setCfg] = useState<Config>({ chunker: o.chunker, chunk_chars: o.chunk_chars, chunk_overlap: o.chunk_overlap,
+    embed_model: o.embed_model, top_k: o.top_k, model: o.model, effort: o.effort });
   const [sel, setSel] = useState<string | null>(null);
-  const [view, setView] = useState<Slot>("A");
-  const [data, setData] = useState<Partial<Record<Slot, DocChunks>>>({});
+  const [cur, setCur] = useState<DocChunks | null>(null);
   const [filter, setFilter] = useState("");
   const [collection, setCollection] = useState<string | null>(null);
   const [upload, setUpload] = useState<{ job: Job | null; error: string | null; name?: string }>({ job: null, error: null });
@@ -73,12 +72,11 @@ export default function DocumentsTab({ docs, reloadDocs, configs, compare, scope
   useEffect(() => {
     if (!sel) return;
     let live = true;
-    const slots: Slot[] = compare ? ["A", "B"] : ["A"];
-    Promise.all(slots.map((s) => api.document(sel, configs[s]).then((d) => [s, d] as const)))
-      .then((pairs) => live && setData(Object.fromEntries(pairs)))
-      .catch(() => live && setData({}));
-    return () => { live = false; };
-  }, [sel, configs, compare]);
+    const t = setTimeout(() => {
+      api.document(sel, cfg).then((d) => live && setCur(d)).catch(() => live && setCur(null));
+    }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [sel, cfg]);
 
   const doUpload = async (f: File) => {
     setUpload({ job: null, error: null, name: f.name });
@@ -96,9 +94,7 @@ export default function DocumentsTab({ docs, reloadDocs, configs, compare, scope
 
   const inColl = collection ? docs.filter((d) => d.source === collection) : docs;
   const shown = inColl.filter((d) => (d.title + d.slug).toLowerCase().includes(filter.toLowerCase())).slice(0, 400);
-  const cur = data[compare ? view : "A"];
   const doc = docs.find((d) => d.slug === sel);
-  const slotsShown: Slot[] = compare ? ["A", "B"] : ["A"];
 
   return (
     <div className="col" style={{ gap: 14 }}>
@@ -139,14 +135,11 @@ export default function DocumentsTab({ docs, reloadDocs, configs, compare, scope
             {collection ? <><b>{collectionName(collection)}</b> · {inColl.length.toLocaleString()} documents{" "}
               <button className="link tiny" onClick={() => setCollection(null)}>show all</button></>
               : `${docs.length.toLocaleString()} documents`}
-            {shown.length === 400 ? " · first 400 shown, filter to find more" : ""} · tick to limit search in Ask</span>
-          {scope.length > 0 && <button className="btn small ghost" onClick={() => setScope([])}>Clear ({scope.length})</button>}
+            {shown.length === 400 ? " · first 400 shown, filter to find more" : ""}</span>
         </div>
         <div className="doclist">
           {shown.map((d) => (
             <div key={d.slug} className={`docitem ${sel === d.slug ? "active" : ""}`} onClick={() => setSel(d.slug)}>
-              <input type="checkbox" checked={scope.includes(d.slug)} onClick={(e) => e.stopPropagation()}
-                onChange={(e) => setScope(e.target.checked ? [...scope, d.slug] : scope.filter((s) => s !== d.slug))} />
               <div className="grow" style={{ minWidth: 0 }}>
                 <div className="ellipsis small"><b>{d.title}</b></div>
                 <div className="tiny muted ellipsis">{d.source === "upload" ? `uploaded ${d.kind.toUpperCase()}` : collectionName(d.source)} · {(d.chars / 1000).toFixed(1)}k chars
@@ -179,31 +172,36 @@ export default function DocumentsTab({ docs, reloadDocs, configs, compare, scope
                 <span className="pill">parsed by Docling in {doc.meta.seconds}s</span>
               </div>
             )}
-            <div className="kpis">
-              {slotsShown.map((s) => {
-                const d = data[s];
-                if (!d) return null;
-                const st = stats(d);
-                return (
-                  <div key={s} className="kpi" style={{ borderLeft: `3px solid var(--${s.toLowerCase()})` }}>
-                    <div className="v">{st.n} chunks</div>
-                    <div className="l">
-                      Config {s}: median {st.med}, min {st.min}, max {st.max} chars · {st.tiny} under 200
-                    </div>
-                  </div>
-                );
-              })}
+            <div className="row wrap chunk-ctl" style={{ gap: 10, alignItems: "flex-end" }}>
+              <label className="field"><span>Chunker</span>
+                <select value={cfg.chunker} onChange={(e) => setCfg({ ...cfg, chunker: e.target.value })}>
+                  {options.chunkers.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                </select></label>
+              <label className="field"><span>Chunk size (chars)</span>
+                <input type="number" min={200} max={8000} step={100} value={cfg.chunk_chars}
+                  onChange={(e) => setCfg({ ...cfg, chunk_chars: Number(e.target.value) })} /></label>
+              <label className="field"><span>Overlap (chars)</span>
+                <input type="number" min={0} max={2000} step={50} value={cfg.chunk_overlap}
+                  onChange={(e) => setCfg({ ...cfg, chunk_overlap: Number(e.target.value) })} /></label>
+              <span className="tiny muted grow">Change these to see how this document would be split. To build and ask with them, use the Build tab.</span>
             </div>
+            {cur && (() => { const st = stats(cur); return (
+              <div className="kpis">
+                <div className="kpi" style={{ borderLeft: `3px solid ${slotColor("A")}` }}>
+                  <div className="v">{st.n} chunks</div>
+                  <div className="l">median {st.med}, min {st.min}, max {st.max} chars · {st.tiny} under 200</div>
+                </div>
+              </div>); })()}
             <Plot
               key={theme}
-              data={slotsShown.filter((s) => data[s]).map((s) => ({
+              data={cur ? [{
                 type: "histogram",
-                x: data[s]!.chunks.map((c) => c.chars),
-                name: `Config ${s}`,
-                opacity: 0.7,
-                marker: { color: slotColor(s) },
+                x: cur.chunks.map((c) => c.chars),
+                name: "chunks",
+                opacity: 0.8,
+                marker: { color: slotColor("A") },
                 xbins: { size: 100 },
-              }))}
+              }] : []}
               layout={themedLayout({ height: 200, barmode: "overlay", xaxis: { title: { text: "chunk size (chars)" } }, yaxis: { title: { text: "chunks" } } })}
               config={{ displayModeBar: false, responsive: true }}
               style={{ width: "100%" }}
@@ -214,13 +212,6 @@ export default function DocumentsTab({ docs, reloadDocs, configs, compare, scope
           <div className="card card-pad col" style={{ gap: 8 }}>
             <div className="row wrap">
               <h3 className="grow">Chunk boundaries</h3>
-              {compare && (
-                <div className="row">
-                  {(["A", "B"] as Slot[]).map((s) => (
-                    <button key={s} className={`btn small ${view === s ? "primary" : ""}`} onClick={() => setView(s)}>Config {s}</button>
-                  ))}
-                </div>
-              )}
             </div>
             <div className="tiny muted">
               Alternating tints are separate chunks; the darker violet is overlap (text stored in two chunks).
