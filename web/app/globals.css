@@ -461,3 +461,9 @@ td .good, span.good { color: var(--good); } td .bad, span.bad { color: var(--bad
 button.link { background: none; border: 0; padding: 0; color: var(--s1); cursor: pointer; font: inherit; }
 button.link:hover { text-decoration: underline; }
 @media (max-width: 800px) { .ov-facts, .ov-two, .ov-next { grid-template-columns: 1fr 1fr; } }
+
+/* ---------------------------------------------------------------- measure tab */
+.measure-kinds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.measure-kinds > div { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--bg); }
+@media (max-width: 800px) { .measure-kinds { grid-template-columns: 1fr; } }

@@ -6,12 +6,11 @@ import ControlRoom from "@/components/control/ControlRoom";
 import ArchitectureTab from "@/components/architecture/ArchitectureTab";
 import OverviewTab from "@/components/overview/OverviewTab";
 import DocumentsTab from "@/components/DocumentsTab";
-import EvalTab, { type EvalState } from "@/components/EvalTab";
 import ExperimentTab from "@/components/experiment/ExperimentTab";
 import { api, ensureIndex, PHOENIX } from "@/lib/api";
 import type { AskResult, Config, Doc, GoldenQ, GoldenSetSummary, Job, Options, Slot } from "@/lib/types";
 
-type Tab = "overview" | "control" | "architecture" | "experiment" | "ask" | "documents" | "evaluate";
+type Tab = "overview" | "control" | "architecture" | "experiment" | "ask" | "documents";
 type Build = { job: Job | null; error: string | null };
 
 const pick = (d: Options["defaults"]): Config => ({
@@ -36,7 +35,6 @@ export default function Home() {
   const [goldenSets, setGoldenSets] = useState<GoldenSetSummary[]>([]);
   const [goldenSetId, setGoldenSetId] = useState<number | null>(null);
   const [ask, setAsk] = useState<AskState>({ score: true, judge: "claude-sonnet-5-5", question: "", goldenId: null, running: false, phase: "", results: {}, errors: {} });
-  const [evals, setEvals] = useState<EvalState>({ retrieval: {}, answers: {} });
 
   useEffect(() => {
     setTheme(document.documentElement.dataset.theme || "light");
@@ -132,10 +130,10 @@ export default function Home() {
       <header className="topbar">
         <div className="brand"><span className="dot" /> RAG Lab</div>
         <nav className="tabs">
-          {(["overview", "architecture", "control", "experiment", "ask", "documents", "evaluate"] as Tab[]).map((t) => (
+          {(["overview", "architecture", "control", "experiment", "documents", "ask"] as Tab[]).map((t) => (
             <button key={t} className={`tab ${tab === t ? "active" : ""}`}
               onClick={() => { setTab(t); if (t === "ask") api.goldenSets().then(setGoldenSets).catch(() => {}); }}>
-              {t === "overview" ? "Overview" : t === "control" ? "Control room" : t === "architecture" ? "Architecture" : t === "experiment" ? "Experiment" : t === "ask" ? "Ask (A vs B)" : t === "documents" ? `Documents (${docs.length})` : "Evaluate (A vs B)"}
+              {t === "overview" ? "Overview" : t === "control" ? "Control room" : t === "architecture" ? "Architecture" : t === "experiment" ? "Measure" : t === "ask" ? "Ask (A vs B)" : `Documents (${docs.length})`}
             </button>
           ))}
         </nav>
@@ -198,9 +196,6 @@ export default function Home() {
         {tab === "documents" && (
           <DocumentsTab docs={docs} reloadDocs={reloadDocs} configs={configs} compare={compare}
             scope={scope} setScope={setScope} theme={theme} />
-        )}
-        {tab === "evaluate" && (
-          <EvalTab state={evals} setState={setEvals} onIndexChange={() => setIndexTick((t) => t + 1)} configs={configs} compare={compare} options={options} theme={theme} />
         )}
       </main>
     </div>

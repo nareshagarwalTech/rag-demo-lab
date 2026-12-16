@@ -2,7 +2,7 @@
 import { Fragment } from "react";
 import { fmtMs, fmtUsd, shortModel } from "@/lib/api";
 import type { Config, ExpConfig, Experiment } from "@/lib/types";
-import { answerCell, failureLabel, retrievalCell } from "../EvalTab";
+import { answerCell, failureLabel, retrievalCell } from "./cells";
 import Plot, { CFG_LETTERS, cfgColor, themedLayout } from "../Plot";
 import { KPI, kpiLevel, type KpiKey } from "@/lib/kpis";
 import { KpiGuide } from "../QualityCard";

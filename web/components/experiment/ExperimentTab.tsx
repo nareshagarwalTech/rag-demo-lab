@@ -6,6 +6,7 @@ import ConfigMatrix from "./ConfigMatrix";
 import DocPicker from "./DocPicker";
 import GoldenPanel from "./GoldenPanel";
 import Results from "./Results";
+import MeasureIntro, { EarlierEvaluations } from "./MeasureIntro";
 
 type Props = { options: Options; docs: Doc[]; reloadDocs: () => Promise<Doc[]>; theme: string };
 type Draft = { name: string; docs: string[]; golden_set_id: number | null; configs: NamedConfig[] };
@@ -127,6 +128,11 @@ export default function ExperimentTab({ options, docs, reloadDocs, theme }: Prop
 
   return (
     <div className="col" style={{ gap: 16, maxWidth: 1400 }}>
+      <MeasureIntro sets={sets} onTemplate={(g) => {
+        const f = fresh(options);
+        setExpId(null); setSaved(null);
+        setDraft({ ...f, name: `${g.name.split(":")[0]}: baseline vs small chunks`, docs: g.docs || [], golden_set_id: g.id });
+      }} />
       <div className="card card-pad row wrap">
         <select style={{ width: 260 }} value={expId ?? ""} onChange={(e) => {
           if (e.target.value) loadExp(Number(e.target.value));
@@ -188,6 +194,8 @@ export default function ExperimentTab({ options, docs, reloadDocs, theme }: Prop
         sub={results ? `${results.name}: latest run per config${dirty ? " (for the last saved version)" : ""}` : undefined}>
         {results ? <Results exp={results} theme={theme} /> : <div className="note">Save and run the experiment to see results.</div>}
       </Step>
+
+      <EarlierEvaluations />
 
       {confirm && (
         <div className="modal-bg" onClick={() => setConfirm(false)}>

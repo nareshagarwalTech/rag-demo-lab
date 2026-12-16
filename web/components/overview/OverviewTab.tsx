@@ -334,7 +334,7 @@ export default function OverviewTab({ onGo, onOpenCard }: { onGo: (t: Tab) => vo
             <span className="small muted">All 75 concepts, each a live demo, with personas side by side and three guided tours (interview, security, scale).</span>
           </button>
           <button className="card card-pad" onClick={() => onGo("experiment")}>
-            <b>Experiment →</b>
+            <b>Measure →</b>
             <span className="small muted">Change a setting and measure it on a whole question set, so a change ships on numbers, not on one example.</span>
           </button>
           <button className="card card-pad" onClick={() => onGo("documents")}>

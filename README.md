@@ -83,7 +83,8 @@ default for loopback; turn `PHOENIX_ENABLE_AUTH` back on before exposing it anyw
 
 ## The lab UI
 
-Seven tabs at http://localhost:3100. The **Overview** is the default.
+Six tabs at http://localhost:3100: Overview (the default), Architecture, Control room, Measure,
+Documents and Ask (A vs B).
 
 ### Overview
 
@@ -259,7 +260,7 @@ Phase 1 gate, "What are the salary bands for level 5?" (card *Access filter befo
 | Globex employee | Nothing readable; no model call |
 | No identity | Refused at the access stage; no search |
 
-The Ask, Evaluate and Experiment tabs and `scripts/ask.sh` run as the default persona (employee).
+The Ask and Measure tabs and `scripts/ask.sh` run as the default persona (employee).
 The employee can read exactly the 26 handbook pages, so the retrieval baseline below is unchanged.
 
 ```bash
@@ -272,7 +273,8 @@ curl -s -X POST localhost:8000/ask -H 'content-type: application/json' \
 
 ### The other tabs
 
-- **Experiment** (the demo flow): 1) pick or upload the documents (PDF or Markdown); 2) pick, upload
+- **Measure** (formerly Experiment; the demo flow): it opens by explaining retrieval and answer
+  quality and offers one-click starts from each golden set. Then 1) pick or upload the documents (PDF or Markdown); 2) pick, upload
   (CSV/JSONL, template provided) or have Claude **draft** a golden set from those documents, then
   review and edit it (each evidence quote is checked against the text); 3) define 2–4 named configs
   side by side (chunker, chunk size, overlap, embedding model, top-k, Claude model, effort; presets
@@ -286,7 +288,8 @@ curl -s -X POST localhost:8000/ask -H 'content-type: application/json' \
   retrieved chunks, and a Phoenix trace; with compare on, **What changed** shows every KPI for A
   and B side by side.
 - **Documents:** upload, chunk boundaries and overlaps under config A or B, chunk-size histogram.
-- **Evaluate (A vs B):** the same evaluations for two configs on the built-in handbook set.
+- **Evaluate (A vs B)** was merged into Measure: its evaluations are kept there, read-only, under
+  "Earlier single-configuration evaluations", and new comparisons are experiments.
 
 ### Quality KPIs
 
