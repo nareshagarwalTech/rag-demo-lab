@@ -83,8 +83,8 @@ default for loopback; turn `PHOENIX_ENABLE_AUTH` back on before exposing it anyw
 
 ## The lab UI
 
-Six tabs at http://localhost:3100: Overview (the default), Architecture, Control room, Measure,
-Data and Ask (A vs B).
+Seven tabs at http://localhost:3100: Overview (the default), Build, Architecture, Control room,
+Measure, Data and Ask (A vs B).
 
 ### Overview
 
@@ -95,6 +95,16 @@ cited answer, and checking and recording. Each step explains what it is for, and
 what it did for that question, with its time and cost. Three example questions (a policy question,
 restricted data, an ops question) show different parts of the system; each step links to its card in the
 Control room. The answer cache is off by default here so every step runs.
+
+### Build
+
+Build your own pipeline in four steps on one screen: 1) choose documents from any collection or upload
+PDF and Markdown files (they are parsed, added and chosen); 2) choose every setting each pipeline step
+declares (60 options across 20 steps, starting from the lab defaults or the production setup; ingest
+settings are marked "index"); 3) build the index over just those documents, with live progress (local
+and free; documents already built with the same settings are reused); 4) ask a question as any persona.
+Retrieval is limited to the chosen documents, and the run shows the live pipeline strip, the cited
+answer and its cost per stage.
 
 ### Control room (Phase 1)
 
@@ -707,6 +717,7 @@ Two layers make a smaller difference than you might expect, and the tab says so:
 - `data/scale/results/` — the measured cloud results the stage 8 cards show
 - `web/components/control/` — the control room: catalog, options drawer, run columns with the live strip, inspector, cost breakdown
 - `web/components/DataOverview.tsx`, `web/lib/collections.ts` — the Data tab's collections and access table
+- `web/components/build/` — the Build tab
 - `web/components/overview/` — the Overview tab: what the lab is and one question followed step by step
 - `web/components/architecture/` — the Architecture tab: layers, reference run, with-and-without comparison
 

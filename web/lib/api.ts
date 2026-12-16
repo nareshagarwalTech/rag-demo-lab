@@ -148,7 +148,7 @@ export const api = {
 /** One run through POST /ask/stream: calls onEvent as each stage starts and ends, and
  *  resolves with the result (or rejects with the run's error). */
 export async function askStream(
-  body: { question: string; config: RunSettings; persona: string; score?: boolean; history?: string[] },
+  body: { question: string; config: RunSettings; persona: string; score?: boolean; history?: string[]; docs?: string[] },
   onEvent: (e: StreamEvent) => void,
   signal?: AbortSignal,
 ): Promise<ControlResult> {

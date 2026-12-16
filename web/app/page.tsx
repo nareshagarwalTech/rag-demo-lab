@@ -5,12 +5,13 @@ import ConfigCard from "@/components/ConfigCard";
 import ControlRoom from "@/components/control/ControlRoom";
 import ArchitectureTab from "@/components/architecture/ArchitectureTab";
 import OverviewTab from "@/components/overview/OverviewTab";
+import BuildTab from "@/components/build/BuildTab";
 import DocumentsTab from "@/components/DocumentsTab";
 import ExperimentTab from "@/components/experiment/ExperimentTab";
 import { api, ensureIndex, PHOENIX } from "@/lib/api";
 import type { AskResult, Config, Doc, GoldenQ, GoldenSetSummary, Job, Options, Slot } from "@/lib/types";
 
-type Tab = "overview" | "control" | "architecture" | "experiment" | "ask" | "documents";
+type Tab = "overview" | "build" | "control" | "architecture" | "experiment" | "ask" | "documents";
 type Build = { job: Job | null; error: string | null };
 
 const pick = (d: Options["defaults"]): Config => ({
@@ -126,14 +127,14 @@ export default function Home() {
     return <div style={{ padding: 40 }} className="row muted"><span className="spinner" /> Loading the lab…</div>;
 
   return (
-    <div className={`shell ${tab === "experiment" || tab === "control" || tab === "architecture" || tab === "overview" ? "no-side" : ""} ${tab === "control" ? "full" : ""}`}>
+    <div className={`shell ${tab === "experiment" || tab === "control" || tab === "architecture" || tab === "overview" || tab === "build" ? "no-side" : ""} ${tab === "control" ? "full" : ""}`}>
       <header className="topbar">
         <div className="brand"><span className="dot" /> RAG Lab</div>
         <nav className="tabs">
-          {(["overview", "architecture", "control", "experiment", "documents", "ask"] as Tab[]).map((t) => (
+          {(["overview", "build", "architecture", "control", "experiment", "documents", "ask"] as Tab[]).map((t) => (
             <button key={t} className={`tab ${tab === t ? "active" : ""}`}
               onClick={() => { setTab(t); if (t === "ask") api.goldenSets().then(setGoldenSets).catch(() => {}); }}>
-              {t === "overview" ? "Overview" : t === "control" ? "Control room" : t === "architecture" ? "Architecture" : t === "experiment" ? "Measure" : t === "ask" ? "Ask (A vs B)" : "Data"}
+              {t === "overview" ? "Overview" : t === "build" ? "Build" : t === "control" ? "Control room" : t === "architecture" ? "Architecture" : t === "experiment" ? "Measure" : t === "ask" ? "Ask (A vs B)" : "Data"}
             </button>
           ))}
         </nav>
@@ -187,6 +188,7 @@ export default function Home() {
         <div hidden={tab !== "architecture"}>
           <ArchitectureTab onOpenCard={(id) => { setOpenCard((o) => ({ id, n: (o?.n || 0) + 1 })); setTab("control"); }} />
         </div>
+        <div hidden={tab !== "build"}><BuildTab docs={docs} reloadDocs={reloadDocs} /></div>
         {tab === "experiment" && <ExperimentTab options={options} docs={docs} reloadDocs={reloadDocs} theme={theme} />}
         {tab === "ask" && (
           <AskTab state={ask} setState={setAsk} golden={golden} compare={compare} scope={scope}

@@ -479,3 +479,14 @@ button.link:hover { text-decoration: underline; }
 .access-matrix td.cell-none { color: var(--muted); background: var(--panel-2); cursor: help; }
 .access-matrix th { white-space: nowrap; font-size: 11px; }
 .access-matrix td.num { white-space: nowrap; }
+
+/* ---------------------------------------------------------------- build tab */
+.build { padding: 16px 20px 40px; }
+.build-grid { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(280px, 1fr) minmax(340px, 1.4fr); gap: 14px; align-items: start; }
+.step-num.small-num { width: 22px; height: 22px; font-size: 12px; margin: 0 8px 0 0; flex: none; }
+.build-drawer { max-height: 640px; overflow: auto; }
+.build-drawer .cr-drawer { border: 0; padding: 0; background: none; position: static; max-height: none; width: auto; }
+.build .bar { height: 6px; border-radius: 3px; background: var(--panel-2); margin-top: 6px; overflow: hidden; }
+.build .bar > div { height: 100%; background: var(--s1); transition: width .3s; }
+@media (max-width: 1100px) { .build-grid { grid-template-columns: 1fr 1fr; } .build-grid > :last-child { grid-column: 1 / -1; } }
+@media (max-width: 760px) { .build-grid { grid-template-columns: 1fr; } }

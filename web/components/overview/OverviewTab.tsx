@@ -5,7 +5,7 @@ import type { ControlResult, Persona, RunSettings, StreamEvent } from "@/lib/typ
 import { AnswerText } from "../RunResult";
 import CostBreakdown, { fmtCost } from "../control/CostBreakdown";
 
-type Tab = "architecture" | "control" | "experiment" | "documents";
+type Tab = "architecture" | "control" | "experiment" | "documents" | "build";
 type StageState = { status: "running" | "done" | "skipped" | "blocked"; ms?: number; detail?: string };
 
 /** The questions offered as a start: each shows a different part of the system. */
@@ -325,6 +325,10 @@ export default function OverviewTab({ onGo, onOpenCard }: { onGo: (t: Tab) => vo
       <section className="col" style={{ gap: 8 }}>
         <h3 style={{ margin: 0 }}>Where to go next</h3>
         <div className="ov-next">
+          <button className="card card-pad" onClick={() => onGo("build")}>
+            <b>Build →</b>
+            <span className="small muted">Choose documents or upload your own, choose every setting (chunking, embedding model, search, reranker, model…), build the index and ask questions against it.</span>
+          </button>
           <button className="card card-pad" onClick={() => onGo("architecture")}>
             <b>Architecture →</b>
             <span className="small muted">The same system drawn as production layers. Remove any layer and see what breaks, what it costs and what it prevents.</span>
