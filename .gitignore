@@ -4,3 +4,4 @@ __pycache__/
 .venv/
 deploy/aws/Caddyfile.live
 deploy/aws/.secrets
+deploy/aws/rag-lab-key*
