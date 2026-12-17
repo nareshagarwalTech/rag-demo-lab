@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, askStream, waitJob } from "@/lib/api";
+import SpeechControls, { newSpeaker, useSpeechPrefs } from "../SpeechControls";
 import { COLLECTIONS, collectionName } from "@/lib/collections";
 import type { Config, ControlResult, Doc, IndexStatus, Job, Persona, RunSettings, StageSchema, StreamEvent } from "@/lib/types";
 import AccessEditor, { AccessExplainer, LabelPicker, loadScopes, readersOf } from "../AccessEditor";
@@ -36,6 +37,7 @@ export default function BuildTab({ docs, reloadDocs }: { docs: Doc[]; reloadDocs
   const [status, setStatus] = useState<IndexStatus | null>(null);
   const [build, setBuild] = useState<{ job: Job | null; error: string | null; seconds?: number } | null>(null);
   const [question, setQuestion] = useState("");
+  const [speech, setSpeech] = useSpeechPrefs();
   const [persona, setPersona] = useState("hr");
   const [run, setRun] = useState<Run | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
@@ -106,20 +108,23 @@ export default function BuildTab({ docs, reloadDocs }: { docs: Doc[]; reloadDocs
     }
   };
 
-  const ask = async () => {
-    if (!question.trim() || !selected.length) return;
+  const ask = async (spoken?: string) => {
+    const q = (spoken ?? question).trim();
+    if (!q || !selected.length) return;
     const p = byId.get(persona)!;
-    let cur: Run = { persona: p, question, stages: {}, result: null, error: null };
+    const voice = newSpeaker(speech);      // null unless "read answers aloud" is on
+    let cur: Run = { persona: p, question: q, stages: {}, result: null, error: null };
     const set = (fn: (r: Run) => Run) => { cur = fn(cur); setRun(cur); };
     setRun(cur);
     try {
-      const res: ControlResult = await askStream({ question, persona, config: settings, docs: selected }, (e: StreamEvent) => {
+      const res: ControlResult = await askStream({ question: q, persona, config: settings, docs: selected }, (e: StreamEvent) => {
         if (e.type !== "stage") return;
         if (e.stage === "index") { set((r) => ({ ...r, note: e.detail || "building the index" })); return; }
-        if (e.status === "token") { set((r) => ({ ...r, streamText: (r.streamText || "") + e.text })); return; }
+        if (e.status === "token") { voice?.feed(e.text || ""); set((r) => ({ ...r, streamText: (r.streamText || "") + e.text })); return; }
         const status: StageState["status"] = e.status === "start" ? "running" : e.status === "blocked" ? "blocked" : "done";
         set((r) => ({ ...r, stages: { ...r.stages, [e.stage]: { status, ms: e.ms, detail: e.detail } } }));
       });
+      voice?.finish(res.answer);
       set((r) => {
         const st = { ...r.stages };
         for (const s of stages) if (s.runs_in === "query" && !st[s.stage]) st[s.stage] = { status: "skipped" };
@@ -287,6 +292,8 @@ export default function BuildTab({ docs, reloadDocs }: { docs: Doc[]; reloadDocs
         tip={<InfoTip wide><b>Ask</b><span className="tip-row">Runs the query pipeline: searches only the chosen documents, only the parts the
           chosen persona may read, with the settings above. Ask the same question as two personas to see access control at work.</span></InfoTip>}>
         <div className="col" style={{ gap: 8 }}>
+          <SpeechControls prefs={speech} setPrefs={setSpeech} onText={setQuestion} onSend={(t) => ask(t)}
+            disabled={!selected.length || (!!run && !run.result && !run.error)} />
           <textarea rows={2} value={question} placeholder="Ask a question about the chosen documents"
             onChange={(e) => setQuestion(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } }} />
@@ -295,7 +302,7 @@ export default function BuildTab({ docs, reloadDocs }: { docs: Doc[]; reloadDocs
               {personas.map((x) => <option key={x.id} value={x.id}>as {x.name}{x.tenant ? ` (${x.tenant} · ${x.groups.join(", ")})` : " (no identity)"}</option>)}
             </select>
             <span className="grow" />
-            <button className="btn primary" disabled={!question.trim() || !selected.length || (!!run && !run.result && !run.error)} onClick={ask}>
+            <button className="btn primary" disabled={!question.trim() || !selected.length || (!!run && !run.result && !run.error)} onClick={() => ask()}>
               {run && !run.result && !run.error ? <><span className="spinner" /> Running</> : "Run"}
             </button>
           </div>

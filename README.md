@@ -857,6 +857,27 @@ That second one is a ranking problem for hybrid search and reranking (M5, M6), n
   CRAG), and LangChain/LangGraph can appear as one comparison module against the plain pipeline. Phoenix
   stays the tracing backend either way.
 
+## Speech: dictation and read-aloud
+
+The question boxes in the Overview and in Build's Ask step have speech controls. They use only what
+the browser provides, with no server-side change and no install:
+
+- **Dictate** uses the browser's speech recognition (Chrome, Edge, Safari; not Firefox). The words
+  appear in the box to check before running. Chrome and Edge send the audio to Google's or
+  Microsoft's speech service; Safari to Apple's. The lab stores nothing. Exact terms such as error
+  codes may need fixing by hand.
+- **Read answers aloud** uses the computer's own voices (`speechSynthesis`; no audio leaves the
+  browser). When the Streaming setting is on, each sentence is read as soon as it arrives, so the
+  voice starts after about a second; otherwise the answer is read once it is complete, after the
+  output check. Citation markers, links, list numbers and code are skipped. Dictating again or
+  **Stop voice** interrupts it.
+- **Send when I stop talking** runs the question as soon as you pause. With read-aloud on too, that
+  is a spoken conversation (Talk mode).
+
+The settings are kept in the browser and shared by every question box. Speech only replaces typing:
+the question still runs as the chosen persona, through the same access rules. The microphone needs a
+secure page, which `localhost` and the HTTPS address on AWS both are.
+
 ## Raw data viewer
 
 The **Raw data ↗** link in the header opens [Adminer](https://www.adminer.org/) on the lab database

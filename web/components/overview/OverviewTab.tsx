@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { api, askStream, fmtMs, PHOENIX, shortModel } from "@/lib/api";
+import SpeechControls, { newSpeaker, useSpeechPrefs } from "../SpeechControls";
 import type { ControlResult, Persona, RunSettings, StreamEvent } from "@/lib/types";
 import { AnswerText } from "../RunResult";
 import CostBreakdown, { fmtCost } from "../control/CostBreakdown";
@@ -137,6 +138,7 @@ export default function OverviewTab({ onGo, onOpenCard }: { onGo: (t: Tab) => vo
   const [fatal, setFatal] = useState<string | null>(null);
   const [ex, setEx] = useState(0);
   const [question, setQuestion] = useState(EXAMPLES[0].question);
+  const [speech, setSpeech] = useSpeechPrefs();
   const [persona, setPersona] = useState(EXAMPLES[0].persona);
   const [useCache, setUseCache] = useState(false);
   const [state, setState] = useState<Record<string, StageState>>({});
@@ -164,20 +166,23 @@ export default function OverviewTab({ onGo, onOpenCard }: { onGo: (t: Tab) => vo
     setPersona(EXAMPLES[i].persona);
   };
 
-  const run = async () => {
-    if (!production || !question.trim()) return;
+  const run = async (spoken?: string) => {
+    const q = (spoken ?? question).trim();
+    if (!production || !q) return;
     setRunning(true); setResult(null); setError(null); setState({}); setStream("");
-    const config: RunSettings = { ...production, ...(EXAMPLES[ex]?.question === question ? EXAMPLES[ex].options || {} : {}),
+    const voice = newSpeaker(speech);      // null unless "read answers aloud" is on
+    const config: RunSettings = { ...production, ...(EXAMPLES[ex]?.question === q ? EXAMPLES[ex].options || {} : {}),
                                   ...(useCache ? {} : { cache: "off" }) };
     try {
-      const res = await askStream({ question, persona, config }, (e: StreamEvent) => {
+      const res = await askStream({ question: q, persona, config }, (e: StreamEvent) => {
         if (e.type !== "stage" || e.stage === "index") return;
-        if (e.status === "token") { setStream((s) => s + e.text); return; }
+        if (e.status === "token") { voice?.feed(e.text || ""); setStream((s) => s + e.text); return; }
         const status: StageState["status"] = e.status === "start" ? "running" : e.status === "blocked" ? "blocked"
           : e.status === "skipped" || e.detail?.startsWith("skipped") ? "skipped" : "done";
         setState((st) => ({ ...st, [e.stage]: { status, ms: e.ms, detail: e.detail } }));
       });
       setResult(res);
+      voice?.finish(res.answer);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -247,17 +252,18 @@ export default function OverviewTab({ onGo, onOpenCard }: { onGo: (t: Tab) => vo
         {EXAMPLES[ex]?.question === question && <div className="tiny muted">{EXAMPLES[ex].why}</div>}
         <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
           <input style={{ flex: "1 1 360px" }} value={question} onChange={(e) => setQuestion(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter" && !running) run(); }} placeholder="Ask a question" />
+            onKeyDown={(e) => { if (e.key === "Enter" && !running) run(); }} placeholder="Ask a question, or dictate it" />
           <select style={{ width: "auto" }} value={persona} onChange={(e) => setPersona(e.target.value)} disabled={running}>
             {personas.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
           <label className="row tiny" style={{ gap: 4 }} title="With the cache on, asking the same question twice returns the stored answer and skips every later step">
             <input type="checkbox" style={{ width: "auto" }} checked={useCache} onChange={(e) => setUseCache(e.target.checked)} /> answer cache
           </label>
-          <button className="btn" onClick={run} disabled={running || !production}>
+          <button className="btn" onClick={() => run()} disabled={running || !production}>
             {running ? <><span className="spinner" /> Running</> : "Run"}
           </button>
         </div>
+        <SpeechControls prefs={speech} setPrefs={setSpeech} onText={setQuestion} onSend={(t) => run(t)} disabled={running || !production} />
         {byId.get(persona) && (
           <div className="tiny muted">
             Asking as <b>{byId.get(persona)!.name}</b>

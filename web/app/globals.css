@@ -578,3 +578,10 @@ button.link:hover { text-decoration: underline; }
 .opt-cost { background: var(--bad-soft); }
 .opt-benefit b { color: var(--good); } .opt-cost b { color: var(--bad); }
 .set-grid.wide { grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); }
+
+/* ---- speech: dictation and read-aloud */
+.speech-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.btn.mic { display: inline-flex; align-items: center; gap: 6px; }
+.mic-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.btn.mic.on { border-color: var(--bad); color: var(--bad); }
+.btn.mic.on .mic-dot { background: var(--bad); animation: pulse 1s ease-in-out infinite; }
