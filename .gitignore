@@ -5,3 +5,4 @@ __pycache__/
 deploy/aws/Caddyfile.live
 deploy/aws/.secrets
 deploy/aws/rag-lab-key*
+deploy/aws/known_hosts
