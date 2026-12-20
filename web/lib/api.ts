@@ -3,7 +3,7 @@ import type {
   AskResult, AuditEntry, ConceptCatalog, GoldenExplain, JudgeBias, MetricsExplain, PoisonResult, ForgetResult, RedTeamResult, Config, ControlResult, Doc, DocChunks, Persona, RunSettings, StageSchema,
   StreamEvent, DraftResult, EvalListItem, EvalResult, Experiment, ExperimentSummary,
   GoldenQ, GoldenQuestion, GoldenSet, GoldenSetSummary, IndexStatus, Job, NamedConfig, Options,
-  EditResult, EmbeddingMap, EvalVariant, OcrDemo, ParseCompare, Playground, AccessChange,
+  EditResult, EmbeddingMap, LabUser, LabAccount, EvalVariant, OcrDemo, ParseCompare, Playground, AccessChange,
 } from "./types";
 
 export const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -14,11 +14,12 @@ export const ADMINER = (process.env.NEXT_PUBLIC_ADMINER_URL || "http://localhost
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   let r: Response;
   try {
-    r = await fetch(API + path, init);
+    r = await fetch(API + path, { credentials: "include", ...init });
   } catch {
     throw new Error(`Can't reach the lab API at ${API}. Is \`docker compose up\` running?`);
   }
   const body = await r.json().catch(() => ({}));
+  if (r.status === 401 && !path.startsWith("/auth/")) window.dispatchEvent(new Event("lab:signin"));
   if (!r.ok) {
     const d = (body as { detail?: unknown }).detail;
     throw new Error(typeof d === "string" ? d : `${r.status} ${r.statusText}`);
@@ -100,7 +101,16 @@ export const api = {
   job: <R,>(id: string) => req<Job<R>>(`/jobs/${id}`),
 
   stages: () => req<{ stages: StageSchema[]; defaults: RunSettings }>("/stages"),
-  personas: () => req<{ default: string; personas: Persona[] }>("/personas"),
+  personas: () => req<{ default: string; pinned?: boolean; personas: Persona[] }>("/personas"),
+  me: () => req<{ auth: "on" | "off"; user: LabUser | null }>("/auth/me"),
+  login: (username: string, password: string) =>
+    post<{ auth: "on" | "off"; user?: LabUser }>("/auth/login", { username, password }),
+  logout: (everywhere = false) => post<{ signed_out: boolean }>(`/auth/logout${everywhere ? "?everywhere=true" : ""}`, {}),
+  users: () => req<LabAccount[]>("/auth/users"),
+  addUser: (u: { username: string; password: string; persona: string; is_admin: boolean }) => post<{ ok: boolean }>("/auth/users", u),
+  setPassword: (username: string, password: string) =>
+    post<{ ok: boolean }>(`/auth/users/${encodeURIComponent(username)}/password`, { password }),
+  deleteUser: (username: string) => del(`/auth/users/${encodeURIComponent(username)}`),
   concepts: () => req<ConceptCatalog>("/concepts"),
   audit: (limit = 20) => req<AuditEntry[]>(`/audit?limit=${limit}`),
   corpora: () => req<{ corpora: { corpus: string; documents: number; chars: number }[]; loading: Record<string, unknown> }>("/corpora"),
@@ -164,7 +174,7 @@ export async function askStream(
   let r: Response;
   try {
     r = await fetch(API + "/ask/stream", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", credentials: "include", headers: { "content-type": "application/json" },
       body: JSON.stringify({ score: false, ...body }), signal,
     });
   } catch (e) {

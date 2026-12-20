@@ -55,8 +55,8 @@ running the paid ones, and prefer the free ones.
 - `data/` — corpora, golden sets (`golden/`), access rules (`access/personas.yml`, `access/labels.yml`),
   attack pages, and `concepts/` (the catalog, cards, tours, presets, and the per-setting help in
   `option_guide.yml` and `option_tradeoffs.yml`).
-- `deploy/aws/` + `scripts/deploy_aws.sh` — the one-machine AWS deployment behind Caddy (HTTPS and a
-  password). `scale/bench.py` — the cloud vector benchmark.
+- `deploy/aws/` + `scripts/deploy_aws.sh` — the one-machine AWS deployment at ai-lab.globalsmartit.com
+  behind Caddy (HTTPS) and the lab's sign-in page. `scale/bench.py` — the cloud vector benchmark.
 
 ## Conventions and gotchas
 
@@ -70,6 +70,10 @@ running the paid ones, and prefer the free ones.
 - **Golden-set evidence is stored as quotes, not chunk ids**, so it survives re-chunking. Keep it that way.
 - **Each chunking + embedding combination is its own index** (`index_key`, e.g.
   `heading-1800-200|qwen3-embedding:0.6b`); options marked `rebuilds_index` need a build, not just a query.
+- **Sign-in (`api/app/auth.py`) is off locally and on for AWS.** With it on, a non-admin account is
+  pinned to its persona inside `access.get_persona`, and admin-only routes are listed in
+  `ADMIN_WRITE_PREFIXES`; a new route that changes shared state belongs there. Test it locally on
+  `localhost:3100`, not `127.0.0.1`.
 - **`NEXT_PUBLIC_*` values are baked in at build time** (`web/Dockerfile`); change them by rebuilding web.
 - **In browser checks, every tab is mounted at once**, so buttons and fields with the same label exist
   in several tabs. Scope selectors to the tab being tested.

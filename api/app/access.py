@@ -64,8 +64,11 @@ def default_persona_id() -> str:
 
 
 def get_persona(pid: str | None) -> Persona:
+    """Every request resolves its persona here. A signed-in non-admin account is pinned to its
+    own persona, whatever the request asks for (see auth.py)."""
+    from .auth import pinned_persona
     all_ = personas()
-    pid = pid or default_persona_id()
+    pid = pinned_persona() or pid or default_persona_id()
     if pid not in all_:
         raise UnknownPersona(f"unknown persona {pid!r}; choose from {sorted(all_)}")
     return all_[pid]
@@ -141,6 +144,7 @@ def init_access(conn) -> None:
             trace_id TEXT
         );
         """)
+    conn.execute("ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS username TEXT")  # the signed-in account
 
 
 def apply_labels(conn) -> dict:
@@ -290,12 +294,14 @@ def access_report(conn, p: Persona, index_key: str, qvec, top_k: int, used: list
 def audit(conn, p: Persona, question: str, decision: str, index_key: str | None = None,
           used: list[int] | None = None, filtered: list[int] | None = None,
           trace_id: str | None = None) -> dict:
+    from .auth import current_user
+    u = current_user.get()
     row = conn.execute(
         """INSERT INTO audit_log (persona, groups, tenant, question, decision, index_key, chunks_used,
-                                  chunks_filtered, trace_id)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id, at""",
+                                  chunks_filtered, trace_id, username)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id, at""",
         (p.id, list(p.groups), p.tenant, question, decision, index_key, used or [], filtered or [],
-         trace_id)).fetchone()
+         trace_id, u.username if u else None)).fetchone()
     return {"id": row[0], "at": row[1].isoformat(), "persona": p.id, "groups": list(p.groups),
             "tenant": p.tenant, "question": question, "decision": decision, "chunks_used": used or [],
             "chunks_filtered": filtered or [], "trace_id": trace_id}
@@ -304,9 +310,9 @@ def audit(conn, p: Persona, question: str, decision: str, index_key: str | None 
 def recent_audit(conn, limit: int = 50) -> list[dict]:
     rows = conn.execute(
         """SELECT id, at, persona, groups, tenant, question, decision, index_key, chunks_used,
-                  chunks_filtered, trace_id FROM audit_log ORDER BY id DESC LIMIT %s""", (limit,)).fetchall()
+                  chunks_filtered, trace_id, username FROM audit_log ORDER BY id DESC LIMIT %s""", (limit,)).fetchall()
     keys = ["id", "at", "persona", "groups", "tenant", "question", "decision", "index_key", "chunks_used",
-            "chunks_filtered", "trace_id"]
+            "chunks_filtered", "trace_id", "username"]
     return [dict(zip(keys, r)) | {"at": r[1].isoformat()} for r in rows]
 
 

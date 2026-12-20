@@ -3,6 +3,7 @@ The UI starts a job, then polls GET /jobs/{id} for progress and the result.
 In-memory on purpose: a lab server, one user, jobs vanish on restart."""
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
 import traceback
@@ -37,7 +38,7 @@ def start(kind: str, fn: Callable[[Callable[[dict], None]], Any], label: str = "
         finally:
             job["finished"] = time.time()
 
-    _pool.submit(run)
+    _pool.submit(contextvars.copy_context().run, run)  # the job keeps the signed-in user
     return job
 
 

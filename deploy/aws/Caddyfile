@@ -1,19 +1,23 @@
-# Template: scripts/deploy_aws.sh fills in __HOST__, __USER__ and __HASH__ into Caddyfile.live.
-# One address, HTTPS from Let's Encrypt, one username and password for everything.
+# Template: scripts/deploy_aws.sh fills in __HOST__ into Caddyfile.live.
+# One address, HTTPS from Let's Encrypt. The lab's own sign-in page (the API, AUTH_MODE=on)
+# guards the app and the API; Phoenix and the raw-data viewer are for signed-in admins only.
 __HOST__ {
 	encode gzip
-	basic_auth {
-		__USER__ __HASH__
-	}
 	handle_path /api/* {
 		reverse_proxy api:8000 {
 			flush_interval -1   # stream answers as they arrive
 		}
 	}
 	handle /phoenix* {
+		forward_auth api:8000 {
+			uri /auth/check   # 200 only for a signed-in admin (the session cookie is passed along)
+		}
 		reverse_proxy phoenix:6006
 	}
 	handle_path /db* {
+		forward_auth api:8000 {
+			uri /auth/check
+		}
 		reverse_proxy adminer:8080
 	}
 	handle {

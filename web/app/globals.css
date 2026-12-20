@@ -585,3 +585,24 @@ button.link:hover { text-decoration: underline; }
 .mic-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .btn.mic.on { border-color: var(--bad); color: var(--bad); }
 .btn.mic.on .mic-dot { background: var(--bad); animation: pulse 1s ease-in-out infinite; }
+
+/* sign-in */
+.signin-page { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--bg); }
+.signin-card { width: min(380px, 100%); padding: 28px; display: flex; flex-direction: column; gap: 12px; }
+.signin-card h2 { margin: 4px 0 0; }
+.signin-card .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.signin-card .btn.primary { padding: 9px; font-size: 14px; }
+.user-badge { font-size: 12px; padding: 3px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel-2); white-space: nowrap; }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); display: grid; place-items: center; z-index: 900; padding: 24px; }
+.modal.accounts { width: min(780px, 100%); max-height: 85vh; overflow: auto; padding: 20px; }
+.modal.accounts .tbl { width: 100%; border-collapse: collapse; margin-top: 8px; }
+.modal.accounts .tbl th, .modal.accounts .tbl td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.topbar a.small, .topbar .btn.small { white-space: nowrap; }
+.topbar .user-badge { overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.topbar:has(.user-badge) { gap: 10px; }
+.brand { white-space: nowrap; }
+.topbar:has(.user-badge) .tabs { min-width: 0; flex-shrink: 1; overflow-x: auto; scrollbar-width: none; }
+.topbar:has(.user-badge) .tab { white-space: nowrap; }
+.topbar:has(.user-badge) > :not(.tabs):not(.spacer) { flex-shrink: 0; }
+.topbar .user-badge { max-width: 170px; }
+.topbar { min-width: 0; }

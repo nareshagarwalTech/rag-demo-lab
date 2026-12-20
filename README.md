@@ -890,13 +890,43 @@ vector, `tsv` keyword index, tenant and groups), `indexes`, `audit_log`, `answer
 ## Running on AWS
 
 One EC2 machine runs the whole lab with `deploy/aws/docker-compose.aws.yml` on top of the normal
-Compose file. Caddy is the only service reachable from the internet: it serves HTTPS at
-`https://<ip-with-dashes>.sslip.io` and asks for one username and password before anything else.
-Everything sits under that one address: `/` the lab, `/api` the API, `/phoenix` traces, `/db` the
-raw data viewer. Ollama runs as a container there.
+Compose file, at **https://ai-lab.globalsmartit.com** (a DNS A record on globalsmartit.com points
+`ai-lab` at the machine's Elastic IP). Caddy is the only service reachable from the internet and gets
+the HTTPS certificate from Let's Encrypt. Everything sits under that one address: `/` the lab, `/api`
+the API, `/phoenix` traces, `/db` the raw data viewer. Ollama runs as a container there.
 
-    scripts/deploy_aws.sh <public-ip> <ssh-key-file>
+    scripts/deploy_aws.sh <public-ip> <ssh-key-file> [host-name]
 
-copies the code, `.env` and the current local database over SSH, installs Docker, renders the Caddy
-config and starts everything. The lab's password is kept in `deploy/aws/.secrets` on the Mac. Stop
-the machine when you're not demoing: stopped, only its disk and address are billed.
+copies the code, `.env` and (the first time) the local database over SSH, installs Docker, renders
+the Caddy config, starts everything and creates the sign-in accounts. Passwords and the
+session-signing key are kept in `deploy/aws/.secrets` on the Mac (not in git). Stop the machine when
+you're not demoing: stopped, only its disk and address are billed.
+
+## Sign-in and accounts
+
+On AWS the lab opens on its own sign-in page (`AUTH_MODE=on`; the code is `api/app/auth.py`).
+Locally it is off, so `localhost:3100` opens straight into the lab as before.
+
+- **Each account is pinned to a persona.** A non-admin account always asks as its persona: the
+  server resolves every request's persona in one place (`access.get_persona`) and replaces whatever
+  the page sent with the account's own, so editing the request can't reach another role's
+  documents. The persona pickers show only that persona. Row-level security then filters as always.
+- **Admins** may switch personas, change documents, labels, indexes, golden sets and accounts, and
+  open Phoenix and the raw data viewer (Caddy asks the API, `forward_auth`, before letting anyone
+  through to those two). Others get 403 for those.
+- **Accounts on AWS:** `admin` (password `LAB_PASSWORD` in `deploy/aws/.secrets`) and one account per
+  persona, `employee`, `manager`, `hr`, `sre`, `finance`, `contractor` and `globex`, sharing
+  `DEMO_PASSWORD`. Signing in as `hr` and then as `contractor` and asking for the salary bands shows
+  the access control without touching a picker. Admins manage accounts from **Accounts** in the
+  header (add, reset password, delete), or from the command line, which reads the password from
+  stdin: `docker compose exec -T api python -m app.auth add <name> --persona hr [--admin]`.
+- **How it is built:** passwords hashed with scrypt (Python's standard library, salted per account);
+  a session is an HttpOnly, Secure, SameSite=Lax cookie signed with HMAC-SHA256 under
+  `SESSION_SECRET`, valid 12 hours. Resetting a password or signing out everywhere ends every older
+  session of that account. Five failed sign-ins for one account from one address lock it for 15
+  minutes. The audit log records the account behind each question, and the raw-data viewer's
+  `lab_viewer` login can't read the accounts table.
+- **Trying it locally:** add `AUTH_MODE: "on"` and a `SESSION_SECRET` (`openssl rand -hex 32`) to the
+  `api` service's environment, create an account with the command above, and open
+  `http://localhost:3100` (not `127.0.0.1`: the API is on `localhost`, and the browser only sends the
+  session cookie to the same site).

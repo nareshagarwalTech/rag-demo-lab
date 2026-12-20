@@ -21,7 +21,7 @@ from typing import Callable
 import httpx
 import numpy as np
 
-from . import access, costs, golden, graphrag, guards, patterns, quality, scale, structured
+from . import access, auth, costs, golden, graphrag, guards, patterns, quality, scale, structured
 from .access import Persona
 from .config import DEFAULT_CONFIG, PRICES, SETTINGS, RunConfig
 from .retrieval import ContextBuilder, Helper, QueryTransformer, Reranker, Retriever
@@ -73,6 +73,7 @@ def setup() -> None:
     golden.seed_builtin(conn)
     golden.seed_corpus_sets(conn)
     access.init_viewer(conn)  # read-only login for the raw-data viewer
+    auth.init(conn)  # sign-in accounts (after the viewer, which must not read them)
     threading.Thread(target=load_filings, daemon=True).start()
 
 

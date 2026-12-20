@@ -12,14 +12,14 @@ from pathlib import Path
 
 import anthropic
 import httpx
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 import yaml
 
-from . import access, golden, jobs
+from . import access, auth, golden, jobs
 from . import tracing  # noqa: F401  (registers the Phoenix tracer provider at startup)
 from .config import LOCAL_MODELS, DEFAULT_CONFIG, PRICES, SETTINGS, RunConfig
 from .evaluation import answer_eval, retrieval_eval
@@ -41,8 +41,104 @@ app.include_router(evalviews_router)
 app.include_router(guardviews_router)
 app.include_router(patternviews_router)
 app.include_router(scaleviews_router)
+app.add_middleware(auth.AuthMiddleware)  # sign-in, when AUTH_MODE=on (added first: runs inside CORS)
 app.add_middleware(CORSMiddleware, allow_origins=SETTINGS.cors_origins.split(","),
-                   allow_methods=["*"], allow_headers=["*"])
+                   allow_methods=["*"], allow_headers=["*"], allow_credentials=True)
+
+
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+
+class UserIn(BaseModel):
+    username: str
+    password: str
+    persona: str
+    is_admin: bool = False
+
+
+class PasswordIn(BaseModel):
+    password: str
+
+
+@app.post("/auth/login")
+def auth_login(body: LoginIn, request: Request, response: Response):
+    if not auth.AUTH_ON:
+        return {"auth": "off"}
+    try:
+        user, token = auth.login(body.username, body.password, auth.client_ip(request.scope))
+    except TimeoutError as e:
+        raise HTTPException(429, str(e))
+    except PermissionError as e:
+        raise HTTPException(401, str(e))
+    response.headers["set-cookie"] = auth.session_cookie(token, auth.SESSION_HOURS * 3600)
+    return {"auth": "on", "user": user.as_dict()}
+
+
+@app.post("/auth/logout")
+def auth_logout(response: Response, everywhere: bool = False, request: Request = None):
+    if everywhere and auth.AUTH_ON:
+        user = auth.read_session(auth._cookie(request.scope))
+        if user:
+            auth.sign_out_everywhere(user.username)
+    response.headers["set-cookie"] = auth.session_cookie("", 0)
+    return {"signed_out": True}
+
+
+@app.get("/auth/me")
+def auth_me(request: Request):
+    if not auth.AUTH_ON:
+        return {"auth": "off", "user": None}
+    user = auth.read_session(auth._cookie(request.scope))
+    if user is None:
+        raise HTTPException(401, "Sign in to use the lab.")
+    return {"auth": "on", "user": user.as_dict()}
+
+
+@app.get("/auth/check")
+def auth_check():
+    """For Caddy's forward_auth in front of Phoenix and Adminer: the middleware has already
+    let only a signed-in admin through."""
+    return {"ok": True}
+
+
+@app.get("/auth/users")
+def auth_users():
+    with connect() as conn:
+        return auth.list_users(conn)
+
+
+@app.post("/auth/users")
+def auth_add_user(body: UserIn):
+    try:
+        with connect() as conn:
+            auth.add_user(conn, body.username, body.password, body.persona, body.is_admin)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@app.post("/auth/users/{username}/password")
+def auth_set_password(username: str, body: PasswordIn):
+    try:
+        with connect() as conn:
+            if not auth.set_password(conn, username, body.password):
+                raise HTTPException(404, "no such account")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@app.delete("/auth/users/{username}")
+def auth_delete_user(username: str):
+    me = auth.current_user.get()
+    if me and me.username == username.lower():
+        raise HTTPException(400, "You can't delete the account you are signed in with.")
+    with connect() as conn:
+        if not auth.delete_user(conn, username):
+            raise HTTPException(404, "no such account")
+    return {"ok": True}
 
 
 @app.on_event("startup")
@@ -417,8 +513,10 @@ def stages():
 
 @app.get("/personas")
 def list_personas():
-    return {"default": access.default_persona_id(),
-            "personas": [p.as_dict() for p in access.personas().values()]}
+    pinned = auth.pinned_persona()  # a non-admin account sees, and can use, only its own persona
+    ps = [p for p in access.personas().values() if pinned is None or p.id == pinned]
+    return {"default": pinned or access.default_persona_id(), "pinned": pinned is not None,
+            "personas": [p.as_dict() for p in ps]}
 
 
 @app.get("/access/labels")

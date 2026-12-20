@@ -25,6 +25,8 @@ services:
       OLLAMA_BASE_URL: http://ollama:11434
       PHOENIX_PUBLIC_URL: /phoenix
       CORS_ORIGINS: https://${LAB_HOST:-localhost}
+      AUTH_MODE: "on"            # the lab's sign-in page; SESSION_SECRET comes from .env
+      AUTH_COOKIE_SECURE: "1"    # session cookie over HTTPS only
     depends_on: [ollama]
 
   phoenix:

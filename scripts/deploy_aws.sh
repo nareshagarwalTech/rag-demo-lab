@@ -1,27 +1,35 @@
 #!/usr/bin/env bash
-# Deploy the lab to one EC2 machine (Ubuntu 24.04) and serve it at https://<ip>.sslip.io behind a
-# username and password.
+# Deploy the lab to one EC2 machine (Ubuntu 24.04) and serve it over HTTPS behind the lab's own
+# sign-in page (AUTH_MODE=on; see api/app/auth.py).
 #
-#   scripts/deploy_aws.sh <public-ip> <ssh-key-file>
+#   scripts/deploy_aws.sh <public-ip> <ssh-key-file> [host-name]
+#
+# host-name defaults to ai-lab.globalsmartit.com, whose DNS A record must point at <public-ip>;
+# pass <ip-with-dashes>.sslip.io to use a free name that needs no DNS.
 #
 # Copies the code, .env (never printed) and the current local database to the machine, installs
 # Docker there, renders the Caddy config, starts everything with deploy/aws/docker-compose.aws.yml
 # and pulls the Ollama models. Safe to run again: it updates code, config and data in place.
-# The lab's password is kept in deploy/aws/.secrets on this Mac (not in git).
+# Passwords and the session-signing secret are kept in deploy/aws/.secrets on this Mac (not in git).
 set -euo pipefail
 IP=${1:?public IP}; KEY=${2:?ssh key file}
 cd "$(dirname "$0")/.."
-HOST="${IP//./-}.sslip.io"          # sslip.io resolves this name to $IP: a free name for HTTPS
+HOST=${3:-ai-lab.globalsmartit.com}
 KH=deploy/aws/known_hosts   # this server's host key, kept with the deploy files (not in ~/.ssh)
 OPTS=(-i "$KEY" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$KH" -o ConnectTimeout=10)
 SSH=(ssh "${OPTS[@]}" "ubuntu@$IP")
 SECRETS=deploy/aws/.secrets
 COMPOSE="docker compose -f docker-compose.yml -f deploy/aws/docker-compose.aws.yml"
 
-# 1. The lab's username and password (made once, kept on this Mac only).
-if [ ! -f "$SECRETS" ]; then
-  umask 077; printf 'LAB_USER=lab\nLAB_PASSWORD=%s\n' "$(openssl rand -base64 18 | tr -d '/+=')" > "$SECRETS"
-fi
+# 1. Secrets, made once and kept on this Mac only: the admin password, the shared password of
+#    the persona demo accounts, and the key that signs session cookies.
+umask 077; touch "$SECRETS"
+add_secret() { grep -q "^$1=" "$SECRETS" || printf '%s=%s\n' "$1" "$2" >> "$SECRETS"; }
+add_secret LAB_USER admin
+add_secret LAB_PASSWORD "$(openssl rand -base64 18 | tr -d '/+=')"
+add_secret DEMO_PASSWORD "$(openssl rand -base64 12 | tr -d '/+=')"
+add_secret SESSION_SECRET "$(openssl rand -hex 32)"
+umask 022
 # shellcheck disable=SC1090
 source "$SECRETS"
 
@@ -34,14 +42,10 @@ rsync -az --delete -e "ssh ${OPTS[*]}" \
   --exclude .env --exclude deploy/aws/.secrets --exclude deploy/aws/Caddyfile.live --exclude "deploy/aws/rag-lab-key*" --exclude deploy/aws/known_hosts \
   ./ "ubuntu@$IP:rag-demo-lab/"
 scp -q "${OPTS[@]}" .env "ubuntu@$IP:rag-demo-lab/.env"          # the API key goes over SSH, never printed
-"${SSH[@]}" "chmod 600 rag-demo-lab/.env && grep -q '^LAB_HOST=' rag-demo-lab/.env || echo 'LAB_HOST=$HOST' >> rag-demo-lab/.env"
+printf 'LAB_HOST=%s\nSESSION_SECRET=%s\n' "$HOST" "$SESSION_SECRET" | "${SSH[@]}" "chmod 600 rag-demo-lab/.env && cat >> rag-demo-lab/.env"
 
 echo "== Caddy config for https://$HOST"
-HASH=$("${SSH[@]}" "sudo docker run --rm caddy:2 caddy hash-password --plaintext '$LAB_PASSWORD'")
-"${SSH[@]}" "cd rag-demo-lab && HOST='$HOST' LUSER='$LAB_USER' HASH='$HASH' python3 -c \"
-import os; t = open('deploy/aws/Caddyfile').read()
-t = t.replace('__HOST__', os.environ['HOST']).replace('__USER__', os.environ['LUSER']).replace('__HASH__', os.environ['HASH'])
-open('deploy/aws/Caddyfile.live', 'w').write(t)\""
+"${SSH[@]}" "cd rag-demo-lab && sed 's/__HOST__/$HOST/' deploy/aws/Caddyfile > deploy/aws/Caddyfile.live"
 
 echo "== Database (copied from this Mac)"
 if ! "${SSH[@]}" "cd rag-demo-lab && sudo $COMPOSE exec -T db psql -U rag -d rag -tAc 'select 1 from documents limit 1'" >/dev/null 2>&1; then
@@ -56,13 +60,22 @@ fi
 echo "== Build and start (the first build takes 10-20 minutes)"
 "${SSH[@]}" "cd rag-demo-lab && sudo $COMPOSE up -d --build 2>&1 | tail -3"
 
+echo "== Sign-in accounts (created once; passwords changed in the app are kept)"
+add_account() {  # name persona [--admin] ; the password goes over stdin, never on a command line
+  printf '%s\n' "$1" | "${SSH[@]}" "cd rag-demo-lab && sudo $COMPOSE exec -T api python -m app.auth add $2 --persona $3 ${4:-} --if-missing"
+}
+until "${SSH[@]}" "cd rag-demo-lab && sudo $COMPOSE exec -T api python -c 'import app.auth'" >/dev/null 2>&1; do sleep 3; done
+add_account "$LAB_PASSWORD" "$LAB_USER" employee --admin
+for p in employee manager hr sre finance contractor globex; do add_account "$DEMO_PASSWORD" "$p" "$p"; done
+
 echo "== Ollama models"
 "${SSH[@]}" "cd rag-demo-lab && for m in qwen3-embedding:0.6b nomic-embed-text qwen3:4b; do sudo $COMPOSE exec -T ollama ollama pull \$m >/dev/null && echo \"   \$m\"; done"
 
 echo "== Check"
 for i in $(seq 1 60); do
-  code=$(curl -s -o /dev/null -w '%{http_code}' -u "$LAB_USER:$LAB_PASSWORD" "https://$HOST/api/health" || true)
+  code=$(curl -s -o /dev/null -w '%{http_code}' "https://$HOST/api/health" || true)
   [ "$code" = 200 ] && break; sleep 5
 done
 echo "   https://$HOST/api/health -> $code"
-echo "Open https://$HOST  (user $LAB_USER; password in $SECRETS)"
+echo "Open https://$HOST  (admin: $LAB_USER, LAB_PASSWORD in $SECRETS; persona accounts employee, manager, hr,"
+echo "  sre, finance, contractor and globex share DEMO_PASSWORD in $SECRETS)"

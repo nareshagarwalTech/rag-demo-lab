@@ -287,6 +287,10 @@ export type ExperimentSummary = Omit<Experiment, "configs"> & { configs: NamedCo
 
 // ---------------------------------------------------------------- control room
 
+/** The signed-in account (AUTH_MODE=on). A non-admin account is pinned to its persona. */
+export type LabUser = { username: string; persona: string; is_admin: boolean };
+export type LabAccount = LabUser & { created_at: string; last_login: string | null };
+
 export type Persona = {
   id: string;
   name: string;
