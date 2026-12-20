@@ -59,6 +59,7 @@ fi
 
 echo "== Build and start (the first build takes 10-20 minutes)"
 "${SSH[@]}" "cd rag-demo-lab && sudo $COMPOSE up -d --build 2>&1 | tail -3"
+"${SSH[@]}" "cd rag-demo-lab && sudo $COMPOSE restart caddy >/dev/null"   # reload Caddyfile.live (new host name)
 
 echo "== Sign-in accounts (created once; passwords changed in the app are kept)"
 add_account() {  # name persona [--admin] ; the password goes over stdin, never on a command line
