@@ -55,7 +55,7 @@ running the paid ones, and prefer the free ones.
 - `data/` — corpora, golden sets (`golden/`), access rules (`access/personas.yml`, `access/labels.yml`),
   attack pages, and `concepts/` (the catalog, cards, tours, presets, and the per-setting help in
   `option_guide.yml` and `option_tradeoffs.yml`).
-- `deploy/aws/` + `scripts/deploy_aws.sh` — the one-machine AWS deployment at ai-lab.globalsmartit.com
+- `deploy/aws/` + `scripts/deploy_aws.sh` — the one-machine AWS deployment at rag.ai-lab.globalsmartit.com
   behind Caddy (HTTPS) and the lab's sign-in page. `scale/bench.py` — the cloud vector benchmark.
 
 ## Conventions and gotchas

@@ -890,7 +890,7 @@ vector, `tsv` keyword index, tenant and groups), `indexes`, `audit_log`, `answer
 ## Running on AWS
 
 One EC2 machine runs the whole lab with `deploy/aws/docker-compose.aws.yml` on top of the normal
-Compose file, at **https://ai-lab.globalsmartit.com** (a DNS A record on globalsmartit.com points
+Compose file, at **https://rag.ai-lab.globalsmartit.com** (a DNS A record on globalsmartit.com points
 `ai-lab` at the machine's Elastic IP). Caddy is the only service reachable from the internet and gets
 the HTTPS certificate from Let's Encrypt. Everything sits under that one address: `/` the lab, `/api`
 the API, `/phoenix` traces, `/db` the raw data viewer. Ollama runs as a container there.

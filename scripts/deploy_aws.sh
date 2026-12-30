@@ -4,7 +4,7 @@
 #
 #   scripts/deploy_aws.sh <public-ip> <ssh-key-file> [host-name]
 #
-# host-name defaults to ai-lab.globalsmartit.com, whose DNS A record must point at <public-ip>;
+# host-name defaults to rag.ai-lab.globalsmartit.com, whose DNS A record must point at <public-ip>;
 # pass <ip-with-dashes>.sslip.io to use a free name that needs no DNS.
 #
 # Copies the code, .env (never printed) and the current local database to the machine, installs
@@ -14,7 +14,7 @@
 set -euo pipefail
 IP=${1:?public IP}; KEY=${2:?ssh key file}
 cd "$(dirname "$0")/.."
-HOST=${3:-ai-lab.globalsmartit.com}
+HOST=${3:-rag.ai-lab.globalsmartit.com}
 KH=deploy/aws/known_hosts   # this server's host key, kept with the deploy files (not in ~/.ssh)
 OPTS=(-i "$KEY" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$KH" -o ConnectTimeout=10)
 SSH=(ssh "${OPTS[@]}" "ubuntu@$IP")
