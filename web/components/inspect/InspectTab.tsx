@@ -41,9 +41,17 @@ function VectorStrip({ values, height = 18, label, scale }: { values: number[]; 
     const ctx = c.getContext("2d")!;
     c.width = values.length; c.height = 1;
     ctx.clearRect(0, 0, c.width, 1);
+    // A canvas cannot read a CSS variable while it paints, so the two token colours are read once as "r,g,b".
+    const styles = getComputedStyle(c);
+    const channels = (token: string) => {
+      const hex = styles.getPropertyValue(token).trim().replace("#", "");
+      return [0, 2, 4].map((k) => parseInt(hex.slice(k, k + 2), 16)).join(",");
+    };
+    const warm = channels("--warning");
+    const cool = channels("--primary");
     values.forEach((v, i) => {
       const a = Math.min(1, Math.abs(v) / max);
-      ctx.fillStyle = v >= 0 ? `rgba(217,119,6,${a})` : `rgba(37,99,235,${a})`;
+      ctx.fillStyle = v >= 0 ? `rgba(${warm},${a})` : `rgba(${cool},${a})`;
       ctx.fillRect(i, 0, 1, 1);
     });
   }, [values, max]);

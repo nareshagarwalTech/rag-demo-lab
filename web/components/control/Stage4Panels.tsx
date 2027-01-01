@@ -6,7 +6,8 @@ import { API, api, fmtUsd, waitJob } from "@/lib/api";
 import type { GraphSummary, Patterns, Scorecard, ScorecardRow } from "@/lib/types";
 
 const GRADE: Record<string, string> = { relevant: "good", ambiguous: "warn", irrelevant: "bad" };
-const PALETTE = ["#4f7cff", "#e0703a", "#2fa37a", "#b04fd6", "#d4a72c", "#3aa6c4", "#d6456b", "#7a8a2a", "#8a5a3a", "#5a6ad6", "#3a8a6a", "#c46a9a"];
+// The category tokens, in an order that keeps neighbours apart. Communities past the tenth reuse them.
+const PALETTE = ["var(--primary)", "var(--orange)", "var(--success)", "var(--violet)", "var(--warning)", "var(--info)", "var(--highlight)", "var(--lime)", "var(--destructive)", "var(--muted-foreground)"];
 
 export function PatternView({ pat }: { pat?: Patterns }) {
   if (!pat || !Object.keys(pat).length) return null;
@@ -51,7 +52,7 @@ export function PatternView({ pat }: { pat?: Patterns }) {
           <div className="tiny muted" style={{ marginTop: 4 }}>The draft, sentence by sentence:</div>
           <div className="answer-box tiny">
             {pat.self_check.sentences.map((s, i) => (
-              <span key={i} style={s.supported === false ? { background: "var(--bad-bg, #fde2e2)", textDecoration: "line-through" } : undefined}>
+              <span key={i} style={s.supported === false ? { background: "var(--destructive-soft)", textDecoration: "line-through" } : undefined}>
                 {s.text}{" "}</span>
             ))}
           </div>
@@ -120,15 +121,15 @@ function GraphSvg({ s }: { s: GraphSummary }) {
   const py = (y: number) => pad + ((y - y0) / (y1 - y0 || 1)) * (H - 2 * pad);
   const at = new Map(s.nodes.map((n) => [n.id, n]));
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", maxWidth: 420, background: "var(--panel, #fafafa)", borderRadius: 6 }}>
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", maxWidth: 420, background: "var(--card)", borderRadius: "var(--radius-md)" }}>
       {s.edges.map(([a, b], i) => {
         const na = at.get(a), nb = at.get(b);
-        return na && nb ? <line key={i} x1={px(na.x)} y1={py(na.y)} x2={px(nb.x)} y2={py(nb.y)} stroke="#999" strokeOpacity={0.25} /> : null;
+        return na && nb ? <line key={i} x1={px(na.x)} y1={py(na.y)} x2={px(nb.x)} y2={py(nb.y)} stroke="var(--input)" strokeOpacity={0.25} /> : null;
       })}
       {s.nodes.map((n) => (
         <g key={n.id}>
-          <circle cx={px(n.x)} cy={py(n.y)} r={n.hit ? 4.5 : 3} fill={n.community == null ? "#bbb" : PALETTE[n.community % PALETTE.length]}
-            stroke={n.hit ? "#111" : "none"} strokeWidth={1}><title>{n.label}</title></circle>
+          <circle cx={px(n.x)} cy={py(n.y)} r={n.hit ? 4.5 : 3} fill={n.community == null ? "var(--input)" : PALETTE[n.community % PALETTE.length]}
+            stroke={n.hit ? "var(--foreground)" : "none"} strokeWidth={1}><title>{n.label}</title></circle>
           {n.hit && <text x={px(n.x) + 5} y={py(n.y) + 3} fontSize={7}>{n.label.slice(0, 22)}</text>}
         </g>
       ))}
@@ -148,7 +149,7 @@ function VisionView({ v }: { v: NonNullable<Patterns["vision"]> }) {
         <img src={`${API}${im.url}`} alt={im.title} style={{ width: "100%", display: "block", borderRadius: 4 }} />
         {b && (
           <div style={{ position: "absolute", left: `${b[0] * 100}%`, top: `${b[1] * 100}%`, width: `${(b[2] - b[0]) * 100}%`,
-            height: `${(b[3] - b[1]) * 100}%`, border: "2px solid #e0703a", background: "rgba(224,112,58,0.12)", borderRadius: 3 }} />
+            height: `${(b[3] - b[1]) * 100}%`, border: "2px solid var(--orange)", background: "var(--orange-soft)", borderRadius: "var(--radius-sm)" }} />
         )}
       </div>
     </div>

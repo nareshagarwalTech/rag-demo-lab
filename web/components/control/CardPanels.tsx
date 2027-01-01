@@ -6,7 +6,7 @@ import type { Card, EditResult, EvalVariant, OcrDemo, ParseCompare, Playground, 
 
 const heat = (v: number, lo: number, hi: number) => {
   const t = Math.max(0, Math.min(1, (v - lo) / (hi - lo || 1)));
-  return `rgba(37, 99, 201, ${0.06 + t * 0.6})`;
+  return `color-mix(in srgb, var(--primary) ${Math.round((0.06 + t * 0.6) * 100)}%, transparent)`;
 };
 
 /** Type sentences, embed them, and see how close each pair is under three measures. */

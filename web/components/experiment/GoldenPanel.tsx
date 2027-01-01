@@ -144,7 +144,7 @@ export default function GoldenPanel({ sets, reloadSets, selectedId, onSelect, do
                 {editing.questions.map((q, i) => {
                   const c = editing.checks?.[i];
                   return (
-                    <tr key={i} style={c && !c.ok ? { background: "var(--bad-soft)" } : undefined}>
+                    <tr key={i} style={c && !c.ok ? { background: "var(--destructive-soft)" } : undefined}>
                       <td className="tiny muted">{i + 1}</td>
                       <td><textarea value={q.question} onChange={(e) => editQ(i, { question: e.target.value })} /></td>
                       <td><textarea value={q.expected_answer} onChange={(e) => editQ(i, { expected_answer: e.target.value })} /></td>

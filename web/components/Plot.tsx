@@ -17,12 +17,13 @@ export default Plot;
 export function themedLayout(extra: Record<string, unknown> = {}): Record<string, unknown> {
   const css = typeof window !== "undefined" ? getComputedStyle(document.documentElement) : null;
   const v = (n: string, d: string) => (css?.getPropertyValue(n).trim() || d);
-  const text = v("--text", "#222");
-  const muted = v("--muted", "#777");
-  const border = v("--border", "#ddd");
+  // The fallbacks are the Standard UI light values, used only while rendering on the server.
+  const text = v("--foreground", "#0f172a"); // standard-ui-ignore
+  const muted = v("--muted-foreground", "#475569"); // standard-ui-ignore
+  const border = v("--border", "#e2e8f0"); // standard-ui-ignore
   return {
-    paper_bgcolor: "rgba(0,0,0,0)",
-    plot_bgcolor: "rgba(0,0,0,0)",
+    paper_bgcolor: "transparent",
+    plot_bgcolor: "transparent",
     font: { family: "ui-sans-serif, system-ui, sans-serif", size: 12, color: text },
     margin: { l: 48, r: 12, t: 28, b: 44 },
     xaxis: { gridcolor: border, zerolinecolor: border, color: muted },
@@ -33,12 +34,13 @@ export function themedLayout(extra: Record<string, unknown> = {}): Record<string
 }
 
 export const slotColor = (slot: "A" | "B") => {
-  if (typeof window === "undefined") return slot === "A" ? "#2563c9" : "#c2560c";
-  return getComputedStyle(document.documentElement).getPropertyValue(slot === "A" ? "--a" : "--b").trim();
+  if (typeof window === "undefined") return slot === "A" ? CFG_FALLBACK[0] : CFG_FALLBACK[1];
+  return getComputedStyle(document.documentElement).getPropertyValue(slot === "A" ? "--primary" : "--orange").trim();
 };
 
-const CFG_VARS = ["--a", "--b", "--c", "--d"];
-const CFG_FALLBACK = ["#2563c9", "#c2560c", "#0f8a7e", "#8045c9"];
+// Plotly draws on a canvas and needs real colour values, so the tokens are read from the page.
+const CFG_VARS = ["--primary", "--orange", "--info", "--violet"];
+const CFG_FALLBACK = ["#2f5bff", "#c2410c", "#0369a1", "#6d3fe0"]; // Standard UI light values for server rendering. standard-ui-ignore
 export const CFG_LETTERS = ["A", "B", "C", "D"] as const;
 
 /** Colour of the i-th config in an experiment (A, B, C, D), following the theme. */
