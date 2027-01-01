@@ -10,7 +10,7 @@ import type {
    1 or 10 million vectors (data/scale/results), and live on the 5,183 SciFact abstracts on this machine. */
 
 // Chart series: a validated categorical palette (light and dark steps in globals.css), in fixed order.
-const SERIES = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)"];
+const SERIES = ["var(--primary)", "var(--orange)", "var(--success)", "var(--warning)"];
 const pct = (x: number | null | undefined) => (x == null ? "–" : `${(x * 100).toFixed(1)}%`);
 const ms = (x: number | null | undefined) => (x == null ? "–" : x < 10 ? `${x.toFixed(2)} ms` : `${Math.round(x)} ms`);
 const mem = (r: { memory_kb?: number; memory_mb?: number }) =>
@@ -71,7 +71,7 @@ function LineChart({ series, xLabel, yLabel, highlight, logX }: {
             <polyline fill="none" stroke={SERIES[i % 4]} strokeWidth={2} points={pts.map((p) => `${sx(p.x)},${sy(p.y)}`).join(" ")} />
             {pts.map((p, j) => (
               <g key={j}>
-                <circle cx={sx(p.x)} cy={sy(p.y)} r={4} fill={SERIES[i % 4]} stroke="var(--panel)" strokeWidth={2} />
+                <circle cx={sx(p.x)} cy={sy(p.y)} r={4} fill={SERIES[i % 4]} stroke="var(--card)" strokeWidth={2} />
                 <circle cx={sx(p.x)} cy={sy(p.y)} r={10} fill="transparent"><title>{`${s.label}\n${p.tip}`}</title></circle>
                 {p.mark && <text x={sx(p.x)} y={sy(p.y) + 16} textAnchor="middle" className="axis">{p.mark}</text>}
               </g>
@@ -82,7 +82,7 @@ function LineChart({ series, xLabel, yLabel, highlight, logX }: {
       })}
       {highlight && (
         <g>
-          <circle cx={sx(highlight.x)} cy={sy(highlight.y)} r={7} fill="none" stroke="var(--text)" strokeWidth={2} />
+          <circle cx={sx(highlight.x)} cy={sy(highlight.y)} r={7} fill="none" stroke="var(--foreground)" strokeWidth={2} />
           <circle cx={sx(highlight.x)} cy={sy(highlight.y)} r={12} fill="transparent"><title>{highlight.tip}</title></circle>
         </g>
       )}

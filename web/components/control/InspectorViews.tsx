@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import type { BoardItem, ControlResult, DocChunks, EmbeddingMap, RunSettings } from "@/lib/types";
 import type { Run } from "./RunColumn";
 
-const LIST_COLOR: Record<string, string> = { vector: "var(--a)", keyword: "var(--b)", splade: "var(--d)", summary: "var(--c)" };
+const LIST_COLOR: Record<string, string> = { vector: "var(--primary)", keyword: "var(--orange)", splade: "var(--violet)", summary: "var(--info)" };
 
 /** Chunks that made it into the final context, and the expected (golden) ones, for marking lists. */
 function marks(r: ControlResult) {
@@ -74,7 +74,7 @@ export function BoardView({ run }: { run: Run }) {
         ))}
         {b.fused?.used && (
           <div className="board-col">
-            <div className="board-head" style={{ borderColor: "var(--text)" }}>Fused (RRF, k = {b.fused.k})</div>
+            <div className="board-head" style={{ borderColor: "var(--foreground)" }}>Fused (RRF, k = {b.fused.k})</div>
             {b.fused.items.slice(0, 10).map((it) => (
               <Item key={it.chunk_id} it={it} final={final} gold={gold}
                 extra={<span className="tiny mono faint" title="1 / (k + rank) in each list, summed">
@@ -85,7 +85,7 @@ export function BoardView({ run }: { run: Run }) {
         )}
         {b.mmr && (
           <div className="board-col">
-            <div className="board-head" style={{ borderColor: "var(--c)" }}>MMR picks (λ = {b.mmr.lambda})</div>
+            <div className="board-head" style={{ borderColor: "var(--info)" }}>MMR picks (λ = {b.mmr.lambda})</div>
             {b.mmr.steps.map((s, i) => (
               <div key={s.chunk_id} className={`board-item ${final.has(s.chunk_id) ? "final" : ""}`}>
                 <b className="mono">{i + 1}</b><span className="grow tiny">chunk {s.chunk_id}, was rank {s.was_rank}</span>
@@ -96,7 +96,7 @@ export function BoardView({ run }: { run: Run }) {
         )}
         {b.reranked && (
           <div className="board-col">
-            <div className="board-head" style={{ borderColor: "var(--good)" }}>Reranked ({b.reranked.model}{b.rerank_ms ? `, ${b.rerank_ms} ms` : ""})</div>
+            <div className="board-head" style={{ borderColor: "var(--success)" }}>Reranked ({b.reranked.model}{b.rerank_ms ? `, ${b.rerank_ms} ms` : ""})</div>
             {b.reranked.items.slice(0, 10).map((it) => {
               const mv = it.was - it.rank;
               return (
@@ -178,7 +178,7 @@ function ChunkedText({ data, used }: { data: DocChunks; used: Set<number> }) {
   );
 }
 
-const PALETTE = ["#2563c9", "#c2560c", "#0f8a7e", "#8045c9", "#a86a0c", "#c03636", "#1d8048", "#5b6b7c"];
+const PALETTE = ["var(--primary)", "var(--orange)", "var(--info)", "var(--violet)", "var(--warning)", "var(--highlight)", "var(--success)", "var(--lime)"];
 
 /** The index in 2D (UMAP): each dot a chunk, coloured by document; stars are the questions. */
 export function MapView({ runs, selected }: { runs: Run[]; selected: number }) {
@@ -207,7 +207,7 @@ export function MapView({ runs, selected }: { runs: Run[]; selected: number }) {
   const sy = (y: number) => pad + ((y - y0) / (y1 - y0 || 1)) * (H - 2 * pad);
   const docs = [...new Set(m.points.map((p) => p.doc))];
   const top = docs.map((d) => [d, m.points.filter((p) => p.doc === d).length] as const).sort((a, b) => b[1] - a[1]).slice(0, PALETTE.length - 1).map(([d]) => d);
-  const color = (d: string) => PALETTE[top.indexOf(d)] ?? "var(--faint)";
+  const color = (d: string) => PALETTE[top.indexOf(d)] ?? "var(--muted-foreground)";
   const used = new Set(r.retrieved.map((h) => h.chunk_id));
   const near = new Set(m.questions.flatMap((q) => q.nearest));
   return (
@@ -216,17 +216,17 @@ export function MapView({ runs, selected }: { runs: Run[]; selected: number }) {
         {m.points.length} chunks of the {m.corpus} corpus, index {m.index_key}. Close dots have similar meaning. Rings: chunks this run sent to Claude.
         Faded: chunks {run.persona.name} may not read.{hover ? <b> · {hover}</b> : null}
       </div>
-      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", maxHeight: 420, background: "var(--panel-2)", borderRadius: 8 }}>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", maxHeight: 420, background: "var(--muted)", borderRadius: 8 }}>
         {m.points.map((p) => (
           <circle key={p.id} cx={sx(p.x)} cy={sy(p.y)} r={used.has(p.id) ? 4.5 : 2.6} fill={color(p.doc)}
             opacity={p.visible ? (near.has(p.id) || used.has(p.id) ? 0.95 : 0.55) : 0.12}
-            stroke={used.has(p.id) ? "var(--text)" : "none"} strokeWidth={1.4}
+            stroke={used.has(p.id) ? "var(--foreground)" : "none"} strokeWidth={1.4}
             onMouseEnter={() => setHover(`${p.title} › ${p.heading || "(top)"}`)} onMouseLeave={() => setHover(null)} />
         ))}
         {m.questions.map((q, i) => (
           <g key={i} transform={`translate(${sx(q.x)},${sy(q.y)})`} onMouseEnter={() => setHover(`question: ${q.question}`)} onMouseLeave={() => setHover(null)}>
-            <path d="M0,-9 L2.6,-2.8 9,-2.8 3.8,1.2 5.8,8 0,4 -5.8,8 -3.8,1.2 -9,-2.8 -2.6,-2.8Z" fill="var(--text)" stroke="var(--panel)" strokeWidth={1.5} />
-            <text x={11} y={4} fontSize={11} fill="var(--text)">{q.question.length > 40 ? q.question.slice(0, 40) + "…" : q.question}</text>
+            <path d="M0,-9 L2.6,-2.8 9,-2.8 3.8,1.2 5.8,8 0,4 -5.8,8 -3.8,1.2 -9,-2.8 -2.6,-2.8Z" fill="var(--foreground)" stroke="var(--card)" strokeWidth={1.5} />
+            <text x={11} y={4} fontSize={11} fill="var(--foreground)">{q.question.length > 40 ? q.question.slice(0, 40) + "…" : q.question}</text>
           </g>
         ))}
       </svg>

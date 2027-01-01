@@ -89,3 +89,15 @@ running the paid ones, and prefer the free ones.
   costs money while running. Starting it, deploying to it or creating AWS resources needs the user's
   go-ahead.
 - Commit locally, and ask before pushing to GitHub.
+
+## Interface: Standard UI
+
+Every screen follows the Standard UI design system. Use the `standard-ui` skill for any interface work.
+
+- Colours, radii, shadows and type sizes come from tokens: `bg-card`, `text-muted-foreground`, `border-border`,
+  `var(--primary)`. Never a raw colour or a Tailwind palette class such as `bg-blue-600`.
+- `web/app/standard-ui/` is a copy of https://github.com/nareshagarwalTech/standard-ui. Do not edit it: change the design
+  there and run its `scripts/sync.mjs`.
+- This app has no Tailwind. `web/app/globals.css` holds its own classes and uses the token variables; `web/app/layout.tsx` imports `standard-ui/standard-ui.css` before it. `<html data-theme="dark">` switches the theme.
+- Category colours: A `--primary`, B `--orange`, C `--info`, D `--violet`. Plotly and canvas drawings read the token values from the page, because they cannot use CSS variables.
+- `npm --prefix web run ui:check` lists anything that is not a token. Keep it at 0 errors.

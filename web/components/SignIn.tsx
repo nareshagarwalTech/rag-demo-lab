@@ -124,7 +124,7 @@ export function AccountsPanel({ me, onClose }: { me: LabUser; onClose: () => voi
           </label>
           <button className="btn primary small" type="submit">Add account</button>
         </form>
-        {msg && <p className="small" style={{ color: "var(--good)" }}>{msg}</p>}
+        {msg && <p className="small" style={{ color: "var(--success)" }}>{msg}</p>}
         {err && <p className="error small">{err}</p>}
       </div>
     </div>
